@@ -17,9 +17,16 @@
         const pieces = fallback.split(/\s+[-–—]\s+/);
         const tagged = formatKey(track.title) !== formatKey(filename);
         const title = tagged ? track.title : (pieces.length > 1 ? pieces.slice(1).join(' - ') : fallback || track.title);
+        const artist = clean(track.artist || track.folder?.artist || (pieces.length > 1 ? pieces[0] : ''));
+        const album = clean(track.folder?.album);
+        const usableTitle = genericTitle.test(formatKey(title)) ? '' : clean(title);
+        const number = !usableTitle && album && artist
+            ? Number(/^(?:(?:track|piste|audio)\s+)?(\d{1,3})$/i.exec(formatKey(filename))?.[1]) : 0;
         return {
-            title: genericTitle.test(formatKey(title)) ? '' : clean(title),
-            artist: clean(track.artist || (pieces.length > 1 ? pieces[0] : '')),
+            title: usableTitle,
+            artist,
+            ...(album && artist ? { album } : {}),
+            ...(number ? { number, ...(track.folder?.disc && { disc: track.folder.disc }) } : {}),
         };
     }
 
@@ -28,6 +35,11 @@
         const fields = [];
         if (hints.title) fields.push(`recording:${quote(hints.title)}`);
         if (hints.artist) fields.push(`artist:${quote(hints.artist)}`);
+        if (hints.album) {
+            if (!hints.title && !hints.number) return null;
+            fields.push(`release:${quote(hints.album)}`);
+            if (hints.number) fields.push(`tnum:${hints.number}`);
+        }
         if (!fields.length) return null;
         return new URLSearchParams({ query: fields.join(' AND '), fmt: 'json', limit: '12' });
     }
@@ -50,6 +62,15 @@
             for (const release of releaseList) {
                 const releaseTitle = clean(release.title);
                 if (!releaseTitle) continue;
+                if (hints.album && formatKey(releaseTitle) !== formatKey(hints.album)) continue;
+                if (hints.number && (!artistMatches || !release.media?.some(medium => {
+                    if (hints.disc && Number(medium.position) !== hints.disc) return false;
+                    return (medium.track || medium.tracks || []).some((track, index) => {
+                        const offset = medium['track-offset'];
+                        const position = track.position ?? (Number.isInteger(offset) ? offset + index + 1 : Number(track.number));
+                        return Number(position) === hints.number;
+                    });
+                }))) continue;
                 const albumType = release['release-group']?.['primary-type'];
                 const weight = (formatKey(releaseTitle) === formatKey(track.album) ? 18 : 0)
                     + (albumType === 'Album' ? 5 : 0) + (release.status === 'Official' ? 3 : 0);
@@ -60,6 +81,7 @@
                     editions.set(albumKey, { album: releaseTitle, releaseId: uuid(release.id), releaseDate, weight });
                 }
             }
+            if (hints.album && !editions.size) continue;
             if (!editions.size) editions.set('', { album: '', releaseId: '', releaseDate: '', weight: 0 });
             const identity = uuid(record.id) || `${formatKey(title)}|${formatKey(artist)}|${seconds || ''}`;
             const previous = groups.get(identity);
@@ -200,13 +222,20 @@
             if (!params) return empty;
             try {
                 const data = await searchRecordings(params, signal);
-                return candidatesFrom(data.recordings, track, hints);
+                const result = candidatesFrom(data.recordings, track, hints);
+                if (result.matches.length || !hints.album || !hints.title) return result;
+                const broaderHints = { title: hints.title, artist: hints.artist };
+                const broader = await searchRecordings(searchParams(broaderHints), signal);
+                return candidatesFrom(broader.recordings, track, broaderHints);
             } catch {
                 signal.throwIfAborted();
             }
+            if (hints.number) return { ...empty, notice: 'MusicBrainz est temporairement indisponible.', retry: true };
             try {
                 const records = await searchBackupCatalog(hints, signal);
-                const result = candidatesFrom(records, track, hints);
+                const preferred = candidatesFrom(records, track, hints);
+                const result = preferred.matches.length || !hints.album ? preferred
+                    : candidatesFrom(records, track, { title: hints.title, artist: hints.artist });
                 if (result.matches.length) return { ...result, notice: 'Résultats du catalogue de secours MetaBrainz.' };
                 return { ...empty, notice: 'Aucun résultat dans le catalogue de secours. Tu peux modifier le titre ou l’artiste.', retry: true };
             } catch {

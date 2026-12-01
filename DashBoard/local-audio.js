@@ -1,9 +1,18 @@
 (() => {
     'use strict';
 
-    const audioExtensions = /\.(mp3|m4a|m4b|aac|wav|flac|ogg|opus|oga|aif|aiff|wma|webm)$/i;
+    const audioExtensions = /\.(mp2|mp3|mpga|m4a|m4b|aac|adts|wav|wave|flac|ogg|opus|oga|aif|aiff|aifc|wma|webm|mka|amr|awb|ape|wv|alac|caf|ac3|eac3)$/i;
     const acceptsAudio = file => file.type.startsWith('audio/') || audioExtensions.test(file.name);
-    const trackId = file => JSON.stringify([file.name, file.size, file.lastModified]);
+    const trackId = (file, sourceKey) => JSON.stringify(sourceKey
+        ? [file.name, file.size, file.lastModified, sourceKey] : [file.name, file.size, file.lastModified]);
+    function folderMetadata(path) {
+        const folders = path.map(name => name.trim()).filter(Boolean);
+        const disc = Number(/^(?:cd|disc|disk|disque)[\s_.-]*(\d+)$/i.exec(folders[folders.length - 1] || '')?.[1]);
+        if (disc) folders.pop();
+        const [artist, album] = folders.slice(-2);
+        if (!album || /^(?:music|musique|audio|albums?|downloads?|téléchargements?)$/i.test(artist)) return null;
+        return { artist, album, ...(disc && { disc }) };
+    }
     const timeLabel = seconds => Number.isFinite(seconds)
         ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
         : '—';
@@ -71,8 +80,9 @@
         return null;
     }
 
+    const defaultTrackInfo = file => ({ title: file.name.replace(/\.[^.]+$/, '') || file.name, artist: '', album: '', cover: null });
     async function readTrackInfo(file) {
-        const info = { title: file.name.replace(/\.[^.]+$/, '') || file.name, artist: '', album: '', cover: null };
+        const info = defaultTrackInfo(file);
         const header = new Uint8Array(await file.slice(0, 10).arrayBuffer());
         const version = header[3];
         if (header.length < 10 || String.fromCharCode(...header.subarray(0, 3)) !== 'ID3' || ![3, 4].includes(version)) return info;
@@ -111,7 +121,7 @@
     }
 
     if (typeof document === 'undefined') {
-        if (typeof module !== 'undefined') module.exports = { acceptsAudio, trackId, timeLabel, byMostPlayed, readTrackInfo, groupAlbums, formatReleaseDate };
+        if (typeof module !== 'undefined') module.exports = { acceptsAudio, trackId, folderMetadata, timeLabel, byMostPlayed, readTrackInfo, groupAlbums, formatReleaseDate };
         return;
     }
 
@@ -737,7 +747,7 @@
     }
 
     function scanKey(hints) {
-        return JSON.stringify([2, hints.title, hints.artist]);
+        return JSON.stringify(hints.album ? [3, hints.title, hints.artist, hints.album, hints.number || null, hints.disc || null] : [2, hints.title, hints.artist]);
     }
 
     function hasCachedSearch(track, hints) {
@@ -912,7 +922,9 @@
             for (const [index, track] of tracks.entries()) {
                 signal.throwIfAborted();
                 if (library.get(track.id) !== track || removals.has(track.id)) continue;
-                const cachedMatch = manualHints ? null : singleMatch(track.identification?.matches);
+                const hints = manualHints || identification.hintsFor(track);
+                const cachedMatch = manualHints || (hints.album && !hasCachedSearch(track, hints))
+                    ? null : singleMatch(track.identification?.matches);
                 const update = step => showStatus('scan-status', `${index + 1}/${tracks.length} · ${step} · ${track.title}`);
                 if (!cachedMatch && !manualHints && hasLegacyOnlineCover(track)) {
                     update('Actualisation de la pochette');
@@ -931,10 +943,9 @@
                         continue;
                     }
                 }
-                const hints = manualHints || identification.hintsFor(track);
                 let result = { matches: [cachedMatch] };
                 if (!cachedMatch) {
-                    update('Recherche par titre et artiste');
+                    update(hints.album ? 'Recherche avec l’artiste et l’album' : 'Recherche par titre et artiste');
                     result = await recognition.search(track, hints, signal);
                 }
                 signal.throwIfAborted();
@@ -1023,24 +1034,47 @@
         }
     }
 
-    async function importFiles(files) {
+    async function importFiles(files, unreadableFolders = 0) {
         let imported = 0;
+        let updated = 0;
         let skipped = 0;
+        let duplicates = 0;
         let stored = true;
+        const existingByFile = new Map([...library.values()].map(track => [trackId(track.file), track]));
         message('Lecture des fichiers…');
-        for (const file of files) {
-            if (!acceptsAudio(file) || !file.size) { skipped += 1; continue; }
-            const id = trackId(file);
-            if (library.has(id)) continue;
-            let info;
-            try {
-                info = await readTrackInfo(file);
-            } catch {
-                skipped += 1;
+        for await (const entry of files) {
+            const file = entry?.file;
+            if (!file || !acceptsAudio(file) || !file.size) { skipped += 1; continue; }
+            const baseId = trackId(file);
+            const legacy = library.get(baseId);
+            const id = trackId(file, entry.sourceKey);
+            const folder = folderMetadata(entry.folders);
+            const existing = entry.sourceKey
+                ? library.get(id) || (legacy && (!legacy.sourceKey || legacy.sourceKey === entry.sourceKey) ? legacy : null)
+                : existingByFile.get(baseId);
+            if (existing) {
+                if (entry.sourceKey && (!existing.sourceKey || (folder && !existing.folder))) {
+                    existing.sourceKey = entry.sourceKey;
+                    if (folder) {
+                        existing.folder = folder;
+                        existing.artist ||= folder.artist;
+                        existing.album ||= folder.album;
+                    }
+                    if (!await persist(existing)) stored = false;
+                    if (folder) updated += 1;
+                    else duplicates += 1;
+                } else duplicates += 1;
                 continue;
             }
-            const track = { ...info, id, file, order: importSequence++, duration: null, favorite: false, plays: 0, lastPlayed: 0 };
+            const info = await readTrackInfo(file).catch(() => defaultTrackInfo(file));
+            const track = { ...info, id, file, sourceKey: entry.sourceKey, folder,
+                order: importSequence++, duration: null, favorite: false, plays: 0, lastPlayed: 0 };
+            if (folder) {
+                track.artist ||= folder.artist;
+                track.album ||= folder.album;
+            }
             library.set(id, track);
+            existingByFile.set(baseId, track);
             if (!await persist(track)) stored = false;
             imported += 1;
             metadataQueue = metadataQueue.then(async () => {
@@ -1051,21 +1085,83 @@
         renderList();
         renderTransport();
         const suffix = stored ? '' : ' Certains fichiers seront disponibles pour cette session seulement.';
-        const ignored = skipped ? ` ${skipped} ${skipped === 1 ? 'fichier ignoré.' : 'fichiers ignorés.'}` : '';
-        message(imported ? `${imported} ${imported === 1 ? 'piste ajoutée.' : 'pistes ajoutées.'}${ignored}${suffix}`
-            : skipped === files.length ? 'Aucun fichier audio reconnu dans la sélection.' : 'Les pistes sélectionnées sont déjà dans la bibliothèque.');
+        const summary = [
+            imported && `${imported} ${imported === 1 ? 'piste ajoutée' : 'pistes ajoutées'}`,
+            updated && `${updated} ${updated === 1 ? 'piste complétée par son dossier' : 'pistes complétées par leurs dossiers'}`,
+            duplicates && `${duplicates} ${duplicates === 1 ? 'piste déjà présente' : 'pistes déjà présentes'}`,
+            skipped && `${skipped} ${skipped === 1 ? 'fichier ignoré' : 'fichiers ignorés'}`,
+            unreadableFolders && `${unreadableFolders} ${unreadableFolders === 1 ? 'dossier illisible' : 'dossiers illisibles'}`,
+        ].filter(Boolean);
+        message((summary.length ? `${summary.join(' · ')}.` : 'Aucune piste audio dans la sélection.') + suffix);
+    }
+
+    const androidFolderPicker = window.dashboardAudioFolder;
+    const queueImport = (files, unreadableFolders) => {
+        importQueue = importQueue.then(() => importFiles(files, unreadableFolders))
+            .catch(() => message('Impossible d’ajouter ces fichiers. Réessaie avec une sélection plus petite.'));
+        return importQueue;
+    };
+
+    if (androidFolderPicker) {
+        const folderButton = get('add-folder');
+        androidFolderPicker.onmessage = async ({ data }) => {
+            let result;
+            try {
+                result = JSON.parse(data);
+                if (result.error) {
+                    message(result.error);
+                } else if (result.files?.length) {
+                    async function* selectedFiles() {
+                        for (const [index, entry] of result.files.entries()) {
+                            try {
+                                const response = await fetch(`./__audio_folder/${result.batch}/${index}`, { cache: 'no-store' });
+                                if (!response.ok) throw new Error('Lecture impossible');
+                                const file = new File([await response.blob()], entry.name, { type: entry.type, lastModified: entry.modified });
+                                yield { file, sourceKey: entry.sourceKey, folders: entry.folders || [] };
+                            } catch {
+                                yield null;
+                            }
+                        }
+                    }
+                    await queueImport(selectedFiles(), result.unreadableFolders);
+                }
+            } catch {
+                message('Impossible de lire la sélection Android.');
+            } finally {
+                folderButton.disabled = false;
+                if (result?.batch) androidFolderPicker.postMessage(result.batch);
+            }
+        };
     }
 
     for (const source of ['files', 'folder']) {
         const input = get(source);
         const add = get(`add-${source}`);
         add.title = add.dataset.tip;
-        if (source === 'folder' && !('webkitdirectory' in input)) add.hidden = true;
-        add.addEventListener('click', () => input.click());
+        add.addEventListener('click', () => {
+            if (source === 'folder' && androidFolderPicker) {
+                try {
+                    add.disabled = true;
+                    androidFolderPicker.postMessage('open');
+                    return;
+                } catch {
+                    add.disabled = false;
+                }
+            }
+            if (source === 'folder' && !('webkitdirectory' in input)) {
+                message('Ce navigateur permet de sélectionner plusieurs pistes dans le dossier.');
+                get('files').click();
+                return;
+            }
+            input.click();
+        });
         input.addEventListener('change', () => {
-            const files = [...input.files];
+            const files = [...input.files].map(file => {
+                const path = file.webkitRelativePath || '';
+                return { file, sourceKey: path || undefined, folders: path.split('/').slice(0, -1) };
+            });
             input.value = '';
-            if (files.length) importQueue = importQueue.then(() => importFiles(files)).catch(() => message('Impossible d’ajouter ces fichiers. Réessaie avec une sélection plus petite.'));
+            if (files.length) queueImport(files);
         });
     }
 
