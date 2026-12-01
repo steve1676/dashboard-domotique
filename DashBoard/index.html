@@ -9,6 +9,7 @@
     <script src="activity-console.js?v=20261120-error-messages"></script>
     <link rel="stylesheet" href="light-color.css?v=20261025-audit">
     <link rel="stylesheet" href="calendar.css?v=20261025-audit">
+    <link rel="stylesheet" href="local-audio.css?v=20261201-spine-row">
 </head>
 
 <body>
@@ -177,6 +178,23 @@
             </div>
 
         </div>
+
+        <section id="widget-local-audio" class="reorder-widget" data-widget="local-audio" aria-label="Lecteur audio local">
+            <button id="local-audio-open" type="button" aria-haspopup="dialog" aria-controls="local-audio-dialog">
+                <span class="local-audio-widget-brand"><span data-audio-icon="wave" aria-hidden="true"></span> Lecture locale</span>
+                <span id="local-audio-widget-title">Mes pistes audio</span>
+                <span id="local-audio-widget-detail">Ouvrir le lecteur</span>
+                <span class="local-audio-widget-arrow" data-audio-icon="arrow" aria-hidden="true"></span>
+            </button>
+            <div class="local-audio-widget-player">
+                <progress id="local-audio-widget-progress" max="1" value="0" aria-label="Progression du morceau"></progress>
+                <div class="local-audio-widget-controls" role="group" aria-label="Commandes du lecteur local">
+                    <button id="local-audio-widget-previous" type="button" aria-label="Piste précédente" data-audio-icon="previous" disabled></button>
+                    <button id="local-audio-widget-play" type="button" aria-label="Lire la piste" data-audio-icon="play" disabled></button>
+                    <button id="local-audio-widget-next" type="button" aria-label="Piste suivante" data-audio-icon="next" disabled></button>
+                </div>
+            </div>
+        </section>
 
         <section id="widget-plan" class="reorder-widget" data-widget="plan" aria-label="Plan de la maison">
             <span class="home-plan-empty">Aucun plan importé</span>
@@ -400,6 +418,110 @@
     <button class="nav-btn" onclick="showPage('camera', this)" aria-label="Caméras"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="nav-icon"><path d="M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2" /><path d="M12 13m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" /></svg></button>
     <button class="nav-btn" onclick="handleSettingsNavigation(this)" aria-label="Paramètres" title="Paramètres — trois appuis rapides pour recharger le dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="nav-icon"><path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065z" /><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /></svg></button>
 </nav>
+
+<dialog id="local-audio-dialog" aria-labelledby="local-audio-dialog-title">
+    <div class="la-window">
+        <header class="la-header">
+            <h2 id="local-audio-dialog-title"><span data-audio-icon="wave" aria-hidden="true"></span> Lecture locale</h2>
+            <nav class="la-nav" aria-label="Vues du lecteur audio">
+                <button type="button" data-audio-view="home" aria-pressed="true">Accueil</button>
+                <button type="button" data-audio-view="library" aria-pressed="false">Bibliothèque</button>
+                <button type="button" data-audio-view="albums" aria-pressed="false">Albums</button>
+                <button type="button" data-audio-view="favorites" aria-pressed="false">Favoris</button>
+                <button type="button" class="la-nav-icon" data-audio-view="settings" data-audio-icon="settings" aria-label="Paramètres" aria-pressed="false" title="Paramètres"></button>
+            </nav>
+            <button type="button" class="la-icon" id="local-audio-close" aria-label="Fermer le lecteur" data-audio-icon="close" autofocus></button>
+        </header>
+        <div class="la-layout">
+            <div class="la-left">
+                <section id="local-audio-top" aria-labelledby="local-audio-top-title">
+                    <h3 id="local-audio-top-title">Les plus écoutés</h3>
+                    <div id="local-audio-covers" class="la-covers"></div>
+                </section>
+                <section id="local-audio-library-panel" class="la-library" aria-labelledby="local-audio-list-title">
+                    <div class="la-list-header">
+                        <div class="la-list-title-row">
+                            <button type="button" id="local-audio-album-back" class="la-icon" data-audio-icon="back" aria-label="Revenir aux albums" hidden></button>
+                            <h3 id="local-audio-list-title">Liste de lecture</h3>
+                        </div>
+                        <div class="la-import">
+                            <button type="button" id="local-audio-add-files" data-tip="Ajouter des pistes" aria-label="Ajouter des pistes" data-audio-icon="plus" class="la-icon"></button>
+                            <button type="button" id="local-audio-add-folder" data-tip="Ajouter un dossier" aria-label="Ajouter un dossier" data-audio-icon="folder" class="la-icon"></button>
+                            <button type="button" id="local-audio-scan" class="la-icon" data-audio-icon="identify" aria-label="Identifier les pistes" title="Identifier les pistes" hidden disabled></button>
+                            <input id="local-audio-files" type="file" accept="audio/*,.mp3,.m4a,.m4b,.aac,.wav,.flac,.ogg,.opus,.oga,.aif,.aiff,.wma,.webm" multiple hidden>
+                            <input id="local-audio-folder" type="file" webkitdirectory multiple hidden>
+                        </div>
+                    </div>
+                    <div id="local-audio-identification" hidden>
+                        <button type="button" id="local-audio-scan-stop" class="la-pill" hidden>Arrêter</button>
+                        <p id="local-audio-scan-status" role="status" hidden></p>
+                        <section id="local-audio-review" class="la-identify-panel" aria-labelledby="local-audio-review-title" hidden>
+                            <div class="la-review-heading">
+                                <h4 id="local-audio-review-title">Identifier la piste</h4>
+                                <button type="button" id="local-audio-review-close" class="la-icon" data-audio-icon="close" aria-label="Fermer la recherche"></button>
+                            </div>
+                            <p id="local-audio-review-status" role="status" hidden></p>
+                            <div id="local-audio-matches" class="la-matches"></div>
+                            <form id="local-audio-search" class="la-review-search">
+                                <label>Titre <input id="local-audio-search-title" type="text" maxlength="160"></label>
+                                <label>Artiste <input id="local-audio-search-artist" type="text" maxlength="160"></label>
+                                <button type="submit" class="la-pill">Rechercher</button>
+                            </form>
+                        </section>
+                    </div>
+                    <p id="local-audio-status" role="status" hidden></p>
+                    <ul id="local-audio-albums" class="la-albums" hidden></ul>
+                    <ul id="local-audio-list" class="la-list"></ul>
+                    <p id="local-audio-empty" class="la-empty">Ajoute des pistes ou un dossier pour commencer.</p>
+                </section>
+                <section id="local-audio-settings" class="la-settings" aria-labelledby="local-audio-settings-title" hidden>
+                    <h3 id="local-audio-settings-title">Paramètres</h3>
+                    <label class="la-settings-switch">
+                        <span>Animation dynamique des cartes</span>
+                        <input id="local-audio-settings-cover-wave" type="checkbox" role="switch" checked>
+                        <span class="la-switch-track" aria-hidden="true"></span>
+                    </label>
+                    <label class="la-settings-albums" for="local-audio-settings-album-layout">
+                        <span>Affichage des albums</span>
+                        <select id="local-audio-settings-album-layout">
+                            <option value="grid">Grille (par défaut)</option>
+                            <option value="shelves">Étagères de face</option>
+                            <option value="spines">CD sur la tranche</option>
+                        </select>
+                    </label>
+                </section>
+            </div>
+            <section class="la-current" aria-labelledby="local-audio-current-label">
+                <div class="la-photo" aria-hidden="true"><img id="local-audio-current-art" alt="" hidden></div>
+                <header class="la-current-header">
+                    <h3 id="local-audio-current-label">En cours de lecture</h3>
+                    <button type="button" class="la-icon" id="local-audio-track-info-toggle" data-audio-icon="info" aria-label="Afficher les infos du morceau" aria-expanded="false" aria-controls="local-audio-track-info" disabled></button>
+                </header>
+                <section id="local-audio-track-info" class="la-track-info" aria-labelledby="local-audio-track-info-heading" hidden>
+                    <h4 id="local-audio-track-info-heading">Infos du morceau</h4>
+                    <dl id="local-audio-track-info-details"></dl>
+                </section>
+                <div class="la-player">
+                    <div class="la-player-track" aria-live="polite"><h4 id="local-audio-title">Aucune piste</h4><p id="local-audio-artist">Sélectionne un titre</p></div>
+                    <input id="local-audio-seek" class="la-seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position dans le morceau" disabled>
+                    <div class="la-times" aria-hidden="true"><span id="local-audio-elapsed">0:00</span><span id="local-audio-duration">—</span></div>
+                    <div class="la-controls">
+                        <button type="button" class="la-icon" id="local-audio-shuffle" data-audio-icon="shuffle" aria-label="Lecture aléatoire" aria-pressed="false" disabled></button>
+                        <button type="button" class="la-icon" id="local-audio-previous" data-audio-icon="previous" aria-label="Piste précédente" disabled></button>
+                        <button type="button" class="la-icon la-play" id="local-audio-play" data-audio-icon="play" aria-label="Lire la piste" disabled></button>
+                        <button type="button" class="la-icon" id="local-audio-next" data-audio-icon="next" aria-label="Piste suivante" disabled></button>
+                        <button type="button" class="la-icon" id="local-audio-volume-toggle" data-audio-icon="volume" aria-label="Régler le volume" aria-expanded="false" aria-controls="local-audio-volume-panel"></button>
+                    </div>
+                    <div id="local-audio-volume-panel" class="la-volume" hidden>
+                        <label for="local-audio-volume">Volume <output for="local-audio-volume">72 %</output></label>
+                        <input id="local-audio-volume" type="range" min="0" max="100" value="72">
+                    </div>
+                </div>
+            </section>
+        </div>
+        <audio id="local-audio-media" preload="metadata"></audio>
+    </div>
+</dialog>
 
 <!-- ── Modale Widgets (météo / transport) ── -->
 <div id="widgetModal" class="widget-modal-overlay popup-overlay" onclick="if(event.target===this) closeWidgetModal()">
@@ -676,10 +798,13 @@
 <div id="nightOverlay" class="night-overlay" onclick="wakeFromNightMode()"></div>
 
 <script src="atmosphere.js?v=20261019-11"></script>
-<script src="script.js?v=20261127-settings-slide"></script>
+<script src="script.js?v=20261130-local-audio"></script>
 
 <script src="calendar.js?v=20261120-diagnostics"></script>
 <script src="light-color.js?v=20261025-audit"></script>
+<script src="local-audio-identify.js?v=20261201-text-spines"></script>
+<script src="local-audio-wave.js?v=20261130-cover-wave"></script>
+<script src="local-audio.js?v=20261201-album-sort"></script>
 </body>
 </html>
 

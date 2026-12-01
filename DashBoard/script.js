@@ -3667,6 +3667,7 @@ const WIDGETS = [
     { widgetId: 'widget-miroir', name: 'Miroir' },
     { widgetId: 'spotifyCard', name: 'Spotify' },
     { widgetId: 'chromecastCard', name: 'Chromecast' },
+    { widgetId: 'widget-local-audio', name: 'Lecture locale' },
     { widgetId: 'widget-plan', name: 'Plan de la maison' },
 ];
 
@@ -5463,6 +5464,9 @@ function createWidgetCatalogIcon(widgetId) {
         if (logo) icon.appendChild(logo.cloneNode(true));
     } else if (widgetId === "widget-plan") {
         icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 13h9m0-3h9"/></svg>';
+    } else if (widgetId === "widget-local-audio") {
+        const svg = document.querySelector("#widget-local-audio .local-audio-widget-brand svg");
+        if (svg) icon.appendChild(svg.cloneNode(true));
     } else if (widgetId === "widget-battery") {
         icon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="#86efac" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="18" height="12" rx="3"/><path d="M23 10v4M11 8l-3 5h5l-3 4"/></svg>`;
     } else {
