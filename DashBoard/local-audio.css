@@ -277,6 +277,9 @@
 #local-audio-dialog .la-favorite[aria-pressed="true"] { color: #ffc0d5; background: none; }
 .la-favorite[aria-pressed="true"] svg { fill: currentColor; }
 #local-audio-dialog .la-empty, #local-audio-status { color: #d7e6ed; padding: 9px 3px; }
+.la-import-details { color: #d7e6ed; font-size: 13px; padding: 0 3px 8px; }
+.la-import-details summary { cursor: pointer; }
+.la-import-details ul { max-height: 135px; overflow: auto; overflow-wrap: anywhere; padding-inline-start: 20px; }
 
 .la-current { isolation: isolate; position: relative; display: flex; flex-direction: column; justify-content: space-between; min-height: 467px; padding: 17px 20px 20px; gap: 24px; min-width: 0; border: 1px solid #a0e0f44b; border-radius: 22px; overflow: hidden; background: #11232e; }
 .la-photo { position: absolute; z-index: -1; inset: 0; background: linear-gradient(180deg, #081b2c9e, transparent 24%, transparent 43%, #11232e 79%), var(--la-cover, var(--la-sky)) 62% top / auto max(78%, 330px) no-repeat, #11232e; }
