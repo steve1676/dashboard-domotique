@@ -6,6 +6,72 @@
     const genericTitle = /^(?:(?:track|piste|audio|untitled|sans titre|unknown|inconnu)\s*)?\d*$/i;
     const uuid = value => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value || '') ? value : '';
     const clean = value => typeof value === 'string' ? value.trim().slice(0, 240) : '';
+    function albumSearchTerms(name, knownArtist) {
+        const title = clean(name);
+        const separators = [...title.matchAll(/\s+[-–—|]\s+/g)];
+        const parts = separators.map(match => [
+            title.slice(0, match.index).trim(), title.slice(match.index + match[0].length).trim(),
+        ]);
+        const artistKey = formatKey(knownArtist);
+        const prefix = parts.find(([left]) => artistKey && formatKey(left) === artistKey);
+        if (prefix) return { title: prefix[1], artist: prefix[0] };
+        const suffix = parts.find(([, right]) => artistKey && formatKey(right) === artistKey);
+        if (suffix) return { title: suffix[0], artist: suffix[1] };
+        const [artist, album] = parts[0] || [];
+        return artist && album ? { title: album, artist } : { title, artist: '' };
+    }
+
+    function albumTitleScore(search, candidate) {
+        const words = formatKey(search);
+        const result = formatKey(candidate);
+        const compact = words.replace(/ /g, '');
+        const other = result.replace(/ /g, '');
+        if (!compact || !other) return 0;
+        if (compact === other) return 1000;
+        const length = Math.min(compact.length, other.length);
+        if (length >= 4 && (compact.includes(other) || other.includes(compact))) {
+            return 500 + 200 * length / Math.max(compact.length, other.length);
+        }
+        const input = new Set(words.split(' '));
+        const output = new Set(result.split(' '));
+        const common = [...input].filter(word => output.has(word)).length;
+        return 400 * common / (input.size + output.size - common);
+    }
+
+    function rankAlbumEditions(editions, title, artist) {
+        const key = value => formatKey(value).replace(/ /g, '');
+        const artistKey = key(artist);
+        const titleKey = key(title);
+        const ranked = [...editions].map(edition => {
+            const sameArtist = !!artistKey && key(edition.artist) === artistKey;
+            const sameAlbum = !!titleKey && (key(edition.title) === titleKey || key(edition.groupTitle) === titleKey);
+            const titleScore = Math.max(albumTitleScore(title, edition.title), albumTitleScore(title, edition.groupTitle) - 30);
+            const official = edition.status === 'Official';
+            const album = edition.type === 'Album';
+            const earlyDate = official && sameArtist && sameAlbum && edition.date
+                ? (edition.date.length === 4 ? `${edition.date}-99-99` : edition.date.padEnd(10, '-99')) : '';
+            return { edition, earlyDate, score: titleScore + 300 * Number(sameArtist) + 100 * Number(official) + 50 * Number(album) };
+        });
+        ranked.sort((a, b) => b.score - a.score
+            || (a.earlyDate || '9999').localeCompare(b.earlyDate || '9999')
+            || (b.edition.score || 0) - (a.edition.score || 0));
+        return ranked.map(item => item.edition);
+    }
+
+    function relaxedReleaseQuery(title) {
+        const words = [...new Set(formatKey(title).split(' ').filter(Boolean))].slice(0, 12);
+        const clauses = words.map(word => word.length >= 5 ? `${word}^3 OR ${word}~1` : word);
+        for (const word of words.filter(word => word.length >= 6).slice(0, 4)) {
+            clauses.push(`${word.slice(0, 4)}*`);
+            // A missing space joins two indexed words. Try both as separate terms.
+            if (word.length <= 16) {
+                for (let split = 2; split <= word.length - 2; split += 1) {
+                    clauses.push(`(${word.slice(0, split)} AND ${word.slice(split)})^2`);
+                }
+            }
+        }
+        return clauses.length ? `release:(${clauses.join(' OR ')})` : '';
+    }
     function releaseDateValue(value) {
         const date = clean(value);
         return /^\d{4}(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?$/.test(date) ? date : '';
@@ -153,10 +219,10 @@
             return fetchWithTimeout(`https://musicbrainz.org/ws/2/${path}`, signal, read);
         }
 
-        async function searchRecordings(params, signal) {
+        async function searchIndex(index, params, signal) {
             if (Date.now() < musicBrainzUnavailableUntil) throw new Error('MusicBrainz indisponible');
             for (let attempt = 0; attempt < 2; attempt++) {
-                const response = await requestMusicBrainz(`recording/?${params}`, signal);
+                const response = await requestMusicBrainz(`${index}/?${params}`, signal);
                 if (response.ok) return response.json();
                 if (response.status === 404) return {};
                 if (![429, 503].includes(response.status)) throw new Error('MusicBrainz indisponible');
@@ -168,6 +234,37 @@
                 nextMusicBrainz = Math.max(nextMusicBrainz, Date.now() + Math.min(5000, Math.max(1, retryAfter || 1) * 1000));
             }
             return {};
+        }
+
+        async function albumEditions(title, offset, signal, artist = '', relaxed = false) {
+            const name = clean(title);
+            if (!name) return { editions: [], next: null };
+            const quote = value => `"${value.replace(/["\\]/g, '\\$&')}"`;
+            const artistName = clean(artist);
+            const releaseQuery = relaxed ? relaxedReleaseQuery(name) : `release:${quote(name)}`;
+            if (!releaseQuery) return { editions: [], next: null };
+            const query = relaxed && artistName ? `+${releaseQuery} artist:${quote(artistName)}^6`
+                : releaseQuery + (artistName ? ` AND artist:${quote(artistName)}` : '');
+            const params = new URLSearchParams({ query, fmt: 'json', limit: '25', offset: String(offset) });
+            const data = await searchIndex('release', params, signal);
+            const releases = data.releases || [];
+            const editions = releases.filter(item => uuid(item.id) && clean(item.title)).map(item => {
+                const artist = (item['artist-credit'] || []).map(credit =>
+                    `${credit.name || credit.artist?.name || ''}${credit.joinphrase || ''}`).join('');
+                const labels = (item['label-info'] || []).map(info =>
+                    [clean(info.label?.name), clean(info['catalog-number'])].filter(Boolean).join(' · ')).filter(Boolean);
+                return {
+                    id: item.id, title: clean(item.title), artist: clean(artist), date: releaseDateValue(item.date),
+                    country: clean(item.country), status: clean(item.status), packaging: clean(item.packaging),
+                    formats: [...new Set((item.media || []).map(medium => clean(medium.format)).filter(Boolean))],
+                    trackCount: Number(item['track-count']) || 0, labels, barcode: clean(item.barcode),
+                    comment: clean(item.disambiguation), type: clean(item['release-group']?.['primary-type']),
+                    groupTitle: clean(item['release-group']?.title),
+                    score: Number(item.score) || 0,
+                };
+            });
+            const end = offset + releases.length;
+            return { editions, next: releases.length && end < Number(data.count) ? end : null };
         }
 
         async function releaseDate(releaseId, signal) {
@@ -221,11 +318,11 @@
             const empty = { matches: [] };
             if (!params) return empty;
             try {
-                const data = await searchRecordings(params, signal);
+                const data = await searchIndex('recording', params, signal);
                 const result = candidatesFrom(data.recordings, track, hints);
                 if (result.matches.length || !hints.album || !hints.title) return result;
                 const broaderHints = { title: hints.title, artist: hints.artist };
-                const broader = await searchRecordings(searchParams(broaderHints), signal);
+                const broader = await searchIndex('recording', searchParams(broaderHints), signal);
                 return candidatesFrom(broader.recordings, track, broaderHints);
             } catch {
                 signal.throwIfAborted();
@@ -273,10 +370,21 @@
             return null;
         }
 
-        return { search, cover, releaseDate };
+        async function coverPreview(releaseId, signal) {
+            if (!uuid(releaseId)) return null;
+            try {
+                return await fetchWithTimeout(`https://coverartarchive.org/release/${releaseId}/front-250`, signal,
+                    response => response.ok && /^image\//i.test(response.headers.get('Content-Type') || '') ? response.blob() : null);
+            } catch {
+                signal.throwIfAborted();
+                return null;
+            }
+        }
+
+        return { search, cover, coverPreview, releaseDate, albumEditions };
     }
 
-    const api = { hintsFor, createService };
+    const api = { hintsFor, albumSearchTerms, albumTitleScore, rankAlbumEditions, createService };
     if (typeof module !== 'undefined') module.exports = api;
     else globalThis.LocalAudioIdentification = api;
 })();

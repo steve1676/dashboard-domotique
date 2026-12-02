@@ -7,9 +7,10 @@
     const acceptsAudio = file => audioMime.test(file.type) || audioExtensions.test(file.name);
     const trackId = (file, sourceKey) => JSON.stringify(sourceKey
         ? [file.name, file.size, file.lastModified, sourceKey] : [file.name, file.size, file.lastModified]);
+    const discNumber = name => Number(/^(?:cd|disc|disk|disque)[\s_.-]*0*([1-9]\d{0,2})$/i.exec(name || '')?.[1]) || 0;
     function folderMetadata(path) {
         const folders = path.map(name => name.trim()).filter(Boolean);
-        const disc = Number(/^(?:cd|disc|disk|disque)[\s_.-]*(\d+)$/i.exec(folders[folders.length - 1] || '')?.[1]);
+        const disc = discNumber(folders[folders.length - 1]);
         if (disc) folders.pop();
         const [artist, album] = folders.slice(-2);
         if (!album || /^(?:music|musique|audio|albums?|downloads?|téléchargements?)$/i.test(artist)) return null;
@@ -31,19 +32,64 @@
         return new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', year: 'numeric', month: 'long', ...(day && { day: 'numeric' }) }).format(date);
     }
 
-    function groupAlbums(tracks) {
-        const albums = new Map();
+    function sourceAlbum(folders, folderKey) {
+        const parts = folders.map(part => part.trim()).filter(Boolean);
+        const disc = parts.length > 1 ? discNumber(parts[parts.length - 1]) : 0;
+        if (disc) {
+            parts.pop();
+            const separator = folderKey?.lastIndexOf('/') ?? -1;
+            if (separator >= 0 && discNumber(folderKey.slice(separator + 1)) === disc) {
+                folderKey = folderKey.slice(0, separator);
+            } else if (folderKey) {
+                const provider = folderKey.split(':', 1)[0];
+                folderKey = `${provider}:/${parts.join('/')}`;
+            }
+        }
+        const title = parts[parts.length - 1];
+        if (!title) return null;
+        const parent = parts[parts.length - 2];
+        const artist = folderMetadata(parts)?.artist || (parent && !/^(?:music|musique|audio|albums?|downloads?)$/i.test(parent) ? parent : '');
+        return { key: JSON.stringify(['folder', folderKey || parts.join('/')]), title, artist, ...(disc && { disc }) };
+    }
+
+    function albumOf(track) {
+        if (track.sourceAlbum && (track.sourceAlbum.disc || !discNumber(track.sourceAlbum.title))) return track.sourceAlbum;
+        const path = track.sourceKey;
+        if (path?.includes('/') && (!path.includes(':') || path.startsWith('com.android.externalstorage.documents:'))) {
+            const parent = path.slice(0, path.lastIndexOf('/'));
+            const folders = parent.replace(/^com\.android\.externalstorage\.documents:[^:]+:/, '').split('/');
+            return sourceAlbum(folders, parent) || { key: JSON.stringify(['folder', parent]), title: 'Musique', artist: '' };
+        }
+        if (track.folder?.album) {
+            const { album, artist, disc } = track.folder;
+            return { key: JSON.stringify(['ancien dossier', artist, album, 0]), title: album, artist, ...(disc && { disc }) };
+        }
+        if (track.sourceAlbum) return track.sourceAlbum;
+        const title = track.album?.trim() || '';
+        const artist = title ? track.artist?.trim() || '' : '';
         const normalize = value => value.normalize('NFC').replace(/\s+/g, ' ').toLocaleLowerCase('fr');
+        return { key: JSON.stringify(title ? [normalize(title), normalize(artist)] : []), title, artist };
+    }
+
+    function groupAlbums(tracks, editions = new Map()) {
+        const albums = new Map();
         for (const track of tracks) {
-            const title = track.album?.trim() || '';
-            const artist = title ? track.artist?.trim() || '' : '';
-            const key = JSON.stringify(title ? [normalize(title), normalize(artist)] : []);
-            if (!albums.has(key)) albums.set(key, { key, title: title || 'Sans album', artist, year: Infinity, tracks: [], coverTrack: track });
+            const { key, title, artist, disc } = albumOf(track);
+            const edition = editions.get(key);
+            if (!albums.has(key)) albums.set(key, { key, folderTitle: title, title: edition?.title || title || 'Sans album',
+                artist: edition?.artist || artist || track.artist || '', year: Infinity, tracks: [], discs: new Set(), coverTrack: track, edition });
             const album = albums.get(key);
             album.tracks.push(track);
-            const year = /^(\d{4})(?:-|$)/.exec(track.releaseDate)?.[1] || /^(\d{4})$/.exec(track.year)?.[1];
+            if (disc) album.discs.add(disc);
+            const year = /^(\d{4})(?:-|$)/.exec(edition?.date || track.releaseDate)?.[1] || /^(\d{4})$/.exec(track.year)?.[1];
             if (Number(year)) album.year = Math.min(album.year, Number(year));
             if (!album.coverTrack.cover && track.cover) album.coverTrack = track;
+        }
+        for (const album of albums.values()) {
+            if (!album.discs.size) continue;
+            album.tracks.sort((a, b) => (albumOf(a).disc || 0) - (albumOf(b).disc || 0)
+                || (a.file?.name || '').localeCompare(b.file?.name || '', 'fr', { numeric: true })
+                || a.order - b.order);
         }
         return [...albums.values()].sort((left, right) => {
             if (left.key === '[]' || right.key === '[]') return Number(left.key === '[]') - Number(right.key === '[]');
@@ -86,6 +132,8 @@
     const defaultTrackInfo = file => ({ title: file.name.replace(/\.[^.]+$/, '') || file.name, artist: '', album: '', cover: null });
     const tagsUrl = typeof document === 'undefined' || !document.currentScript?.src
         ? './vendor/music-metadata.js' : new URL('vendor/music-metadata.js?v=13.0.3', document.currentScript.src).href;
+    const coverSearchUrl = typeof document === 'undefined' || !document.currentScript?.src
+        ? './local-audio-cover-search.js' : new URL('local-audio-cover-search.js?v=1', document.currentScript.src).href;
     let tagReader;
     async function readLegacyTags(file) {
         const info = {};
@@ -163,7 +211,7 @@
     }
 
     if (typeof document === 'undefined') {
-        if (typeof module !== 'undefined') module.exports = { acceptsAudio, trackId, folderMetadata, timeLabel, byMostPlayed, readTrackInfo, groupAlbums, formatReleaseDate };
+        if (typeof module !== 'undefined') module.exports = { acceptsAudio, trackId, folderMetadata, sourceAlbum, timeLabel, byMostPlayed, readTrackInfo, groupAlbums, formatReleaseDate };
         return;
     }
 
@@ -181,7 +229,11 @@
     const volumeToggle = get('volume-toggle');
     const panel = get('volume-panel');
     const current = dialog.querySelector('.la-current');
+    const layout = dialog.querySelector('.la-layout');
+    const leftPanel = dialog.querySelector('.la-left');
     const library = new Map();
+    const albumEditions = new Map();
+    const editionCoverUrls = new Map();
     const coverUrls = new Map();
     const coverTones = new WeakMap();
     const shelfSlides = new Map();
@@ -200,6 +252,7 @@
         plus: '<path d="M12 5v14M5 12h14"/>',
         folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6m-3-3h6"/>',
         identify: '<path d="M4 9V5a1 1 0 0 1 1-1h4m6 0h4a1 1 0 0 1 1 1v4m0 6v4a1 1 0 0 1-1 1h-4m-6 0H5a1 1 0 0 1-1-1v-4M8 11v2m4-5v8m4-5v2"/>',
+        pencil: '<path d="m13.5 6.5 4 4M4 20l4.8-1 11-11a1.4 1.4 0 0 0 0-2l-1.8-1.8a1.4 1.4 0 0 0-2 0L5 15.2 4 20Z"/>',
         settings: '<path d="M10 3h4l.6 2.4 1.7 1 2.4-.7 2 3.5-1.8 1.7v2.1l1.8 1.7-2 3.5-2.4-.7-1.7 1L14 21h-4l-.6-2.5-1.7-1-2.4.7-2-3.5 1.8-1.7v-2.1L3.3 9.2l2-3.5 2.4.7 1.7-1z"/><circle cx="12" cy="12" r="3"/>',
         info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
         heart: '<path d="M20.8 8.8c0 4-8.8 9.4-8.8 9.4S3.2 12.8 3.2 8.8a4.5 4.5 0 0 1 8.8-1.3 4.5 4.5 0 0 1 8.8 1.3z"/>',
@@ -224,7 +277,7 @@
     let history = [];
     let importSequence = 0;
     let scan;
-    let reviewTrack;
+    let clearState;
     const coverWaveSetting = 'dashboard-local-audio-cover-wave';
     try { coverWaveToggle.checked = localStorage.getItem(coverWaveSetting) !== 'off'; } catch {}
     const coverWave = globalThis.createLocalAudioCoverWave?.(media, get('covers'), () => coverWaveToggle.checked && dialog.open && view === 'home');
@@ -282,9 +335,10 @@
 
     function openDatabase() {
         return new Promise((resolve, reject) => {
-            const request = indexedDB.open('dashboard-local-audio', 2);
+            const request = indexedDB.open('dashboard-local-audio', 3);
             request.onupgradeneeded = event => {
                 if (event.oldVersion < 1) request.result.createObjectStore('tracks', { keyPath: 'id' });
+                if (event.oldVersion < 3) request.result.createObjectStore('album-editions', { keyPath: 'key' });
             };
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
@@ -292,17 +346,17 @@
         });
     }
 
-    function store(mode, operation) {
+    function store(mode, operation, name = 'tracks') {
         return new Promise((resolve, reject) => {
-            const transaction = database.transaction('tracks', mode);
-            const request = operation(transaction.objectStore('tracks'));
+            const transaction = database.transaction(name, mode);
+            const request = operation(transaction.objectStore(name));
             transaction.oncomplete = () => resolve(request.result);
             transaction.onabort = () => reject(transaction.error || request.error);
         });
     }
 
     async function persist(track) {
-        if (removals.has(track.id)) return true;
+        if (clearState === 'clearing' || library.get(track.id) !== track || removals.has(track.id)) return true;
         if (!database) return false;
         try {
             await store('readwrite', records => records.put(track));
@@ -313,6 +367,12 @@
     }
 
     function artworkUrl(track) {
+        const key = track && albumOf(track).key;
+        const edition = albumEditions.get(key);
+        if (edition?.cover) {
+            if (!editionCoverUrls.has(key)) editionCoverUrls.set(key, URL.createObjectURL(edition.cover));
+            return editionCoverUrls.get(key);
+        }
         if (!track?.cover) return null;
         if (!coverUrls.has(track.id)) coverUrls.set(track.id, URL.createObjectURL(track.cover));
         return coverUrls.get(track.id);
@@ -400,15 +460,6 @@
         applyArt(select.querySelector('.la-thumb'), track, defaultArt(track));
     }
 
-    function updateIdentifyButton(element, track) {
-        const count = track.embeddedTagsVersion === tagsVersion ? track.identification?.matches?.length || 0 : 0;
-        const review = count > 1;
-        const label = review ? 'Vérifier les correspondances' : count === 1 ? 'Appliquer la correspondance' : 'Identifier';
-        element.dataset.review = String(review);
-        element.title = label;
-        element.setAttribute('aria-label', `${label} · ${track.title}`);
-    }
-
     function spineCard(album, label) {
         const card = button('la-spine-card', label);
         card.dataset.audioAlbum = album.key;
@@ -423,20 +474,33 @@
         const fallback = defaultArt(track);
         applyArt(pivot, track, fallback);
         if (fallbackTones[fallback]) side.style.setProperty('--la-spine-tone', fallbackTones[fallback]);
-        if (track.cover) {
-            if (!coverTones.has(track.cover)) coverTones.set(track.cover, sampleCoverTone(track.cover).catch(() => null));
-            void coverTones.get(track.cover).then(tone => {
+        const cover = album.edition?.cover || track.cover;
+        if (cover) {
+            if (!coverTones.has(cover)) coverTones.set(cover, sampleCoverTone(cover).catch(() => null));
+            void coverTones.get(cover).then(tone => {
                 if (tone) side.style.setProperty('--la-spine-tone', tone);
             });
         }
         card.append(pivot);
-        return card;
+        const slot = create('div', 'la-spine-slot la-album-slot');
+        slot.dataset.facing = String(album.key === selectedAlbum);
+        slot.append(card);
+        addAlbumPencil(slot, album);
+        return slot;
+    }
+
+    function addAlbumPencil(slot, album) {
+        if (!recognition?.albumEditions) return;
+        const edit = button('la-icon la-album-edit', `Modifier les métadonnées · ${album.title}`, 'pencil');
+        edit.title = 'Modifier les métadonnées de l’album';
+        edit.dataset.audioAlbumEdit = album.key;
+        slot.append(edit);
     }
 
     function renderAlbums(albums) {
         const scroll = albumGrid.scrollTop;
         const shelfScroll = albumGrid.querySelector('.la-spine-row')?.scrollLeft || 0;
-        const focused = albumGrid.contains(document.activeElement) ? document.activeElement.dataset.audioAlbum : null;
+        const focusData = albumGrid.contains(document.activeElement) ? document.activeElement.dataset : {};
         shelfSlides.forEach(animation => animation.cancel());
         shelfSlides.clear();
         const shelf = spineShelf() && albums.length ? create('li', 'la-spine-shelf') : null;
@@ -444,7 +508,8 @@
         if (row) shelf.append(row);
         const items = [];
         for (const album of albums) {
-            const count = `${album.tracks.length} ${album.tracks.length === 1 ? 'piste' : 'pistes'}`;
+            const tracks = `${album.tracks.length} ${album.tracks.length === 1 ? 'piste' : 'pistes'}`;
+            const count = album.discs.size > 1 ? `${album.discs.size} CD · ${tracks}` : tracks;
             const label = [album.title, album.artist, count].filter(Boolean).join(' · ');
             if (row) {
                 row.append(spineCard(album, label));
@@ -457,24 +522,32 @@
             const copy = create('span', 'la-album-copy');
             copy.append(create('strong', '', album.title), create('small', '', [album.artist, count].filter(Boolean).join(' · ')));
             card.append(art, copy);
-            const item = create('li', '');
+            const item = create('li', 'la-album-slot');
             item.append(card);
+            addAlbumPencil(item, album);
             items.push(item);
         }
         albumGrid.replaceChildren(...(shelf ? [shelf] : items));
         albumGrid.scrollTop = scroll;
         if (row) row.scrollLeft = shelfScroll;
-        if (focused) albumButton(focused)?.focus({ preventScroll: true });
+        if (focusData.audioAlbum !== undefined) albumButton(focusData.audioAlbum)?.focus({ preventScroll: true });
+        if (focusData.audioAlbumEdit !== undefined) albumEditButton(focusData.audioAlbumEdit)?.focus({ preventScroll: true });
     }
 
     function albumButton(key) {
         return [...albumGrid.querySelectorAll('[data-audio-album]')].find(card => card.dataset.audioAlbum === key);
     }
 
+    function albumEditButton(key) {
+        return [...albumGrid.querySelectorAll('[data-audio-album-edit]')].find(card => card.dataset.audioAlbumEdit === key);
+    }
+
     function pivotAlbum(key) {
         const previous = selectedAlbum === null ? null : albumButton(selectedAlbum);
         const next = key === null ? null : albumButton(key);
-        const row = (next || previous)?.parentElement;
+        const nextSlot = next?.parentElement;
+        const previousSlot = previous?.parentElement;
+        const row = (nextSlot || previousSlot)?.parentElement;
         const viewport = row?.getBoundingClientRect();
         const moving = viewport && !reducedMotion.matches && typeof (next || previous).animate === 'function';
         const cards = moving ? [...row.children].filter(card => {
@@ -491,6 +564,8 @@
         selectedAlbum = key;
         previous?.setAttribute('aria-pressed', 'false');
         next?.setAttribute('aria-pressed', 'true');
+        if (previousSlot) previousSlot.dataset.facing = 'false';
+        if (nextSlot) nextSlot.dataset.facing = 'true';
         if (next && viewport) {
             const bounds = next.getBoundingClientRect();
             if (bounds.right > viewport.right - 4) row.scrollLeft += bounds.right - viewport.right + 4;
@@ -511,19 +586,20 @@
     }
 
     function renderList(rebuildAlbums = true) {
+        updateClearButton();
         const list = get('list');
         const scroll = list.scrollTop;
         dialog.dataset.view = view;
         const showSettings = view === 'settings';
         get('settings').hidden = !showSettings;
         get('library-panel').hidden = showSettings;
-        const albums = view === 'albums' ? groupAlbums(library.values()) : [];
+        const albums = view === 'albums' ? groupAlbums(library.values(), albumEditions) : [];
         const album = albums.find(item => item.key === selectedAlbum);
         if (!album) selectedAlbum = null;
         const showAlbums = view === 'albums' && (!album || spineShelf());
         const visible = album?.tracks || (showAlbums || showSettings ? [] : [...library.values()].filter(track => view !== 'favorites' || track.favorite));
         get('top').hidden = view !== 'home';
-        const showIdentification = view === 'library' && !!recognition;
+        const showIdentification = view === 'albums' && !!recognition?.albumEditions;
         get('scan').hidden = get('identification').hidden = !showIdentification;
         get('list-title').textContent = album?.title || views[view];
         get('album-back').hidden = !album;
@@ -537,7 +613,8 @@
             ? 'Utilise le cœur d’un titre pour l’ajouter à tes favoris.'
             : 'Ajoute des pistes ou un dossier pour commencer.';
         get('empty').hidden = showAlbums ? albums.length > 0 : visible.length > 0;
-        const rows = visible.map(track => {
+        let lastDisc = null;
+        const rows = visible.flatMap(track => {
             const row = create('li', 'la-row');
             const select = button('la-row-main', `Écouter ${track.title}`);
             select.dataset.audioTrack = track.id;
@@ -551,17 +628,15 @@
             favorite.setAttribute('aria-pressed', String(track.favorite));
             row.append(select, favorite);
             if (view === 'library') {
-                if (recognition) {
-                    const identify = button('la-icon la-row-identify', 'Identifier', 'identify');
-                    identify.dataset.audioIdentify = track.id;
-                    updateIdentifyButton(identify, track);
-                    row.append(identify);
-                }
                 const remove = button('la-icon', `Retirer ${track.title} de la bibliothèque`, 'close');
                 remove.dataset.audioRemove = track.id;
                 row.append(remove);
             }
-            return row;
+            if (!album?.discs.size) return [row];
+            const disc = albumOf(track).disc || 0;
+            if (disc === lastDisc) return [row];
+            lastDisc = disc;
+            return [create('li', 'la-disc-heading', disc ? `CD ${disc}` : 'Pistes de l’album'), row];
         });
         list.replaceChildren(...rows);
         list.scrollTop = scroll;
@@ -603,9 +678,13 @@
     function renderTrackInfo() {
         const fileName = active.file?.name;
         const format = fileName?.match(/\.([a-z0-9]+)$/i)?.[1].toUpperCase();
+        const album = albumOf(active);
+        const edition = albumEditions.get(album.key);
         const details = [
-            ['Titre', active.title], ['Artiste', active.artist], ['Album', active.album],
-            ['Parution', formatReleaseDate(active.releaseDate) || formatReleaseDate(active.year) || 'Non renseignée'],
+            ['Titre', active.title], ['Artiste', active.artist || edition?.artist],
+            ['Album', edition?.title || album.title], ['Artiste de l’album', edition?.artist !== active.artist ? edition?.artist : ''],
+            ['Disque', album.disc ? `CD ${album.disc}` : ''],
+            ['Parution', formatReleaseDate(edition?.date) || formatReleaseDate(active.releaseDate) || formatReleaseDate(active.year) || 'Non renseignée'],
             ['Durée', Number.isFinite(active.duration) ? timeLabel(active.duration) : ''],
             ['Format', format], ['Fichier', fileName],
         ];
@@ -619,7 +698,7 @@
 
     async function loadTrackReleaseDate(track) {
         const releaseId = track.releaseId;
-        if (!releaseId || !recognition || track.embeddedFields?.includes('releaseDate')
+        if (!releaseId || !recognition || albumEditions.get(albumOf(track).key)?.date || track.embeddedFields?.includes('releaseDate')
             || (track.releaseDate?.length === 10 && formatReleaseDate(track.releaseDate))) return;
         const shared = [...library.values()].find(item => item.releaseId === releaseId && item.releaseDate?.length === 10 && formatReleaseDate(item.releaseDate));
         if (!shared && !pendingReleaseDates.has(releaseId)) {
@@ -652,7 +731,9 @@
 
     function renderTrack() {
         get('title').textContent = active?.title || 'Aucune piste';
-        const details = active ? [active.artist, active.album].filter(Boolean).join(' · ') : 'Sélectionne un titre';
+        const album = active && albumOf(active);
+        const edition = album && albumEditions.get(album.key);
+        const details = active ? [active.artist || edition?.artist, edition?.title || album.title].filter(Boolean).join(' · ') : 'Sélectionne un titre';
         get('artist').textContent = details;
         get('artist').hidden = !details;
         get('widget-title').textContent = active?.title || 'Mes pistes audio';
@@ -771,6 +852,8 @@
             database = await openDatabase();
             database.onversionchange = () => { database.close(); database = null; };
             const records = await store('readonly', stored => stored.getAll());
+            const editions = await store('readonly', stored => stored.getAll(), 'album-editions');
+            for (const edition of editions) albumEditions.set(edition.key, edition);
             for (const track of records.sort((left, right) => left.order - right.order)) {
                 library.set(track.id, track);
                 importSequence = Math.max(importSequence, track.order + 1);
@@ -793,100 +876,19 @@
         status.hidden = !text;
     }
 
-    function scanKey(hints) {
-        return JSON.stringify(hints.album ? [3, hints.title, hints.artist, hints.album, hints.number || null, hints.disc || null] : [2, hints.title, hints.artist]);
-    }
-
-    function hasCachedSearch(track, hints) {
-        const key = track.identification?.key?.replace(/^\[1,(?:true|false),(?:true|false),/, '[2,');
-        return key === scanKey(hints);
-    }
-
-    function pendingIdentification(track) {
-        if (removals.has(track.id)) return false;
-        if (track.embeddedTagsVersion !== tagsVersion) return true;
-        if (singleMatch(track.identification?.matches)) return true;
-        if (hasLegacyOnlineCover(track)) return true;
-        if (track.identification?.applied || (track.artist && track.album && track.cover)) return false;
-        return !hasCachedSearch(track, identification.hintsFor(track));
-    }
-
-    function singleMatch(matches) {
-        return matches?.length === 1 ? matches[0] : null;
-    }
-
-    function updateScanButtons() {
-        if (!recognition) return;
-        const busy = !!scan;
-        get('scan').disabled = busy || !library.size;
-        get('scan-stop').hidden = !busy;
-        get('scan-stop').disabled = !!scan?.signal.aborted;
-        get('search').querySelector('button').disabled = busy;
-    }
-
     function refreshIdentifiedTrack(track) {
         if (view === 'albums') renderList();
         for (const row of get('list').children) {
             const select = row.querySelector('[data-audio-track]');
-            if (select.dataset.audioTrack !== track.id) continue;
+            if (select?.dataset.audioTrack !== track.id) continue;
             fillTrackCopy(select, track);
             row.querySelector('[data-audio-favorite]').setAttribute('aria-label', `Favori · ${track.title}`);
-            const identify = row.querySelector('[data-audio-identify]');
-            if (identify) updateIdentifyButton(identify, track);
             const remove = row.querySelector('[data-audio-remove]');
             if (remove) remove.setAttribute('aria-label', `Retirer ${track.title} de la bibliothèque`);
             break;
         }
         if (active === track) renderTrack();
         if (track.plays) renderCovers();
-    }
-
-    function renderReview(track, text) {
-        if (reviewTrack !== track) return;
-        get('review-title').textContent = `Identifier « ${track.title} »`;
-        const results = track.identification?.matches || [];
-        const items = (results.length > 1 ? results : []).map(match => {
-            const candidate = button('la-match', `Choisir ${match.title} · ${match.artist}${match.album ? ` · ${match.album}` : ''}`);
-            const detail = [match.artist, match.album, match.year, match.seconds === null ? '' : timeLabel(match.seconds)].filter(Boolean).join(' · ');
-            candidate.append(create('strong', '', match.title), create('small', '', detail));
-            candidate.addEventListener('click', () => {
-                if (!scan) void runIdentification([], { track, match });
-            });
-            return candidate;
-        });
-        get('matches').replaceChildren(...items);
-        showStatus('review-status', text ?? (items.length ? 'Choisis la bonne version.' : 'Renseigne un titre ou un artiste pour affiner la recherche.'));
-    }
-
-    function openReview(track) {
-        reviewTrack = track;
-        const hints = identification.hintsFor(track);
-        get('search-title').value = hints.title;
-        get('search-artist').value = hints.artist;
-        get('review').hidden = false;
-        renderReview(track);
-        (get('matches').querySelector('button') || get('search-title')).focus();
-    }
-
-    function closeReview(restoreFocus = true) {
-        const previous = reviewTrack;
-        reviewTrack = null;
-        get('review').hidden = true;
-        get('matches').replaceChildren();
-        if (restoreFocus) {
-            const origin = [...get('list').querySelectorAll('[data-audio-identify]')].find(element => element.dataset.audioIdentify === previous?.id);
-            (origin || get('scan')).focus();
-        }
-    }
-
-    function hasLegacyOnlineCover(track) {
-        return !!(track.releaseId && track.cover && track.onlineCover && !track.onlineCoverSource);
-    }
-
-    function bestOnlineCover(releaseId, signal) {
-        if (!releaseId) return null;
-        const shared = [...library.values()].find(track => track.releaseId === releaseId && track.cover && track.onlineCoverSource);
-        return shared ? { image: shared.cover, source: shared.onlineCoverSource } : recognition.cover(releaseId, signal);
     }
 
     function replaceCover(track, image) {
@@ -896,56 +898,6 @@
             coverUrls.delete(track.id);
             track.cover = image;
         }
-    }
-
-    function setOnlineCover(track, artwork) {
-        replaceCover(track, artwork.image);
-        track.onlineCover = true;
-        track.onlineCoverSource = artwork.source;
-    }
-
-    async function upgradeOnlineCover(track, signal) {
-        const artwork = await bestOnlineCover(track.releaseId, signal);
-        signal.throwIfAborted();
-        if (library.get(track.id) !== track || removals.has(track.id)) return null;
-        if (!artwork) return 'retry';
-        setOnlineCover(track, artwork);
-        const saved = await persist(track);
-        refreshIdentifiedTrack(track);
-        return saved ? 'saved' : 'session';
-    }
-
-    async function applyIdentification(track, match, signal, manual = false) {
-        const embedded = track.embeddedFields || [];
-        const artwork = embedded.includes('cover') ? null : await bestOnlineCover(match.releaseId, signal);
-        signal.throwIfAborted();
-        if (library.get(track.id) !== track || removals.has(track.id)) return false;
-        if (manual || !embedded.includes('title')) track.title = match.title;
-        if (manual || !embedded.includes('artist')) track.artist = match.artist;
-        if (match.album && (manual || !embedded.includes('album'))) track.album = match.album;
-        if (track.releaseId && track.releaseId !== match.releaseId) {
-            if (!embedded.includes('releaseDate')) delete track.releaseDate;
-            if (!embedded.includes('year')) delete track.year;
-        }
-        const releaseDate = match.releaseDate || match.year;
-        if (!embedded.includes('releaseDate') && formatReleaseDate(releaseDate) && releaseDate.length >= (track.releaseDate || '').length) {
-            track.releaseDate = releaseDate;
-            track.year = releaseDate.slice(0, 4);
-        }
-        track.recordingId = match.recordingId;
-        if (track.releaseId !== match.releaseId) delete track.onlineCoverSource;
-        track.releaseId = match.releaseId;
-        if (artwork) setOnlineCover(track, artwork);
-        track.identification = { applied: true };
-        const saved = await persist(track);
-        refreshIdentifiedTrack(track);
-        if (reviewTrack === track) {
-            get('search-title').value = track.title;
-            get('search-artist').value = track.artist;
-            renderReview(track, saved ? 'Métadonnées ajoutées.' : 'Métadonnées ajoutées pour cette session.');
-            if (dialog.open && view === 'library') get('review-close').focus();
-        }
-        return saved ? 'saved' : 'session';
     }
 
     function applyEmbeddedTags(track, info) {
@@ -976,108 +928,373 @@
         return fields.length > 0;
     }
 
-    async function runIdentification(tracks, selection = null, manualHints = null) {
-        if (scan || !recognition) return;
+    const albumLookupCache = new Map();
+    const editionDialog = create('dialog', 'la-edition-dialog');
+    const editionTitle = create('h3', '', 'Métadonnées de l’album');
+    editionTitle.id = 'local-audio-edition-title';
+    editionDialog.setAttribute('aria-labelledby', editionTitle.id);
+    const editionClose = button('la-icon', 'Fermer les métadonnées de l’album', 'close');
+    const editionHeading = create('header', 'la-edition-heading');
+    editionHeading.append(editionTitle, editionClose);
+    const editionForm = create('form', 'la-edition-search');
+    const editionLabel = create('label', '', 'Nom de l’album');
+    const editionInput = create('input');
+    editionInput.type = 'search';
+    editionInput.maxLength = 200;
+    editionInput.required = true;
+    editionLabel.append(editionInput);
+    const editionSubmit = create('button', 'la-pill', 'Rechercher');
+    editionSubmit.type = 'submit';
+    editionForm.append(editionLabel, editionSubmit);
+    const editionCoverTools = create('div', 'la-edition-cover-tools');
+    const identifyCover = button('la-pill', 'Identifier par la pochette');
+    identifyCover.textContent = 'Identifier par la pochette';
+    const chooseCover = button('la-pill', 'Choisir une image');
+    chooseCover.textContent = 'Choisir une image';
+    const coverInput = create('input');
+    coverInput.type = 'file';
+    coverInput.accept = 'image/jpeg,image/png,image/webp';
+    coverInput.hidden = true;
+    editionCoverTools.append(identifyCover, chooseCover, coverInput);
+    const editionStatus = create('p', 'la-edition-status');
+    editionStatus.setAttribute('role', 'status');
+    const editionList = create('ul', 'la-edition-list');
+    const editionMore = button('la-pill la-edition-more', 'Afficher plus d’éditions');
+    editionMore.textContent = 'Afficher plus d’éditions';
+    editionMore.hidden = true;
+    editionDialog.append(editionHeading, editionForm, editionCoverTools, editionStatus, editionList, editionMore);
+    dialog.append(editionDialog);
+    let editorState = null;
+    let editorJob = null;
+
+    async function lookupAlbum(query, offset, signal) {
+        const { title, artist, relaxed = false } = query;
+        const key = JSON.stringify([title.toLowerCase(), artist.toLowerCase(), relaxed, offset]);
+        if (albumLookupCache.has(key)) return albumLookupCache.get(key);
+        const result = await recognition.albumEditions(title, offset, signal, artist, relaxed);
+        signal.throwIfAborted();
+        const page = { ...result, query };
+        albumLookupCache.set(key, page);
+        return page;
+    }
+
+    async function lookupAlbumName(name, knownArtist, signal) {
+        const query = identification.albumSearchTerms(name, knownArtist);
+        const page = await lookupAlbum(query, 0, signal);
+        if (page.editions.length) return page;
+        if (query.artist) {
+            const fullTitle = await lookupAlbum({ title: name.trim(), artist: '' }, 0, signal);
+            if (fullTitle.editions.length) return fullTitle;
+        }
+        return lookupAlbum({ ...query, artist: query.artist || knownArtist || '', relaxed: true }, 0, signal);
+    }
+
+    function updateScanButtons() {
+        get('scan').disabled = !!scan || !library.size;
+        get('scan-stop').hidden = !scan;
+        get('scan-stop').disabled = !!scan?.signal.aborted;
+    }
+
+    async function scanAlbums() {
+        if (scan || !recognition?.albumEditions) return;
+        const albums = groupAlbums(library.values(), albumEditions).filter(album => album.folderTitle);
+        if (!albums.length) {
+            showStatus('scan-status', 'Aucun album nommé à rechercher.');
+            return;
+        }
         scan = new AbortController();
         const { signal } = scan;
-        const totals = { applied: 0, artwork: 0, review: 0, missing: 0, retry: 0, embedded: 0, session: 0 };
-        let notice = '';
+        let found = 0;
+        let missing = 0;
+        let unavailable = 0;
         updateScanButtons();
         try {
-            if (selection) {
-                showStatus('scan-status', 'Enregistrement des métadonnées…');
-                const result = await applyIdentification(selection.track, selection.match, signal, true);
-                showStatus('scan-status', result === 'saved' ? 'Métadonnées ajoutées.' : result ? 'Métadonnées ajoutées pour cette session.' : '');
-                return;
-            }
-            for (const [index, track] of tracks.entries()) {
+            for (const [index, album] of albums.entries()) {
                 signal.throwIfAborted();
-                if (library.get(track.id) !== track || removals.has(track.id)) continue;
-                const update = step => showStatus('scan-status', `${index + 1}/${tracks.length} · ${step} · ${track.title}`);
-                if (!manualHints && track.embeddedTagsVersion !== tagsVersion) {
-                    update('Lecture des tags intégrés');
-                    const info = await readTrackInfo(track.file);
+                showStatus('scan-status', `${index + 1}/${albums.length} · Recherche de « ${album.folderTitle} »…`);
+                try {
+                    if ((await lookupAlbumName(album.folderTitle, album.artist, signal)).editions.length) found += 1;
+                    else missing += 1;
+                } catch {
                     signal.throwIfAborted();
-                    if (library.get(track.id) !== track || removals.has(track.id)) continue;
-                    if (applyEmbeddedTags(track, info)) totals.embedded += 1;
-                    if (!await persist(track)) totals.session += 1;
-                    refreshIdentifiedTrack(track);
-                    if (track.artist && track.album && track.cover && !hasLegacyOnlineCover(track)) {
-                        renderReview(track, 'Métadonnées lues dans le fichier.');
-                        continue;
-                    }
+                    unavailable += 1;
                 }
-                const hints = manualHints || identification.hintsFor(track);
-                const cachedMatch = manualHints || (hints.album && !hasCachedSearch(track, hints))
-                    ? null : singleMatch(track.identification?.matches);
-                if (!cachedMatch && !manualHints && hasLegacyOnlineCover(track)) {
-                    update('Actualisation de la pochette');
-                    const result = await upgradeOnlineCover(track, signal);
-                    if (result === 'retry') totals.retry += 1;
-                    else if (result) totals.artwork += 1;
-                    if (result === 'session') totals.session += 1;
-                    continue;
-                }
-                let result = { matches: [cachedMatch] };
-                if (!cachedMatch) {
-                    update(hints.album ? 'Recherche avec l’artiste et l’album' : 'Recherche par titre et artiste');
-                    result = await recognition.search(track, hints, signal);
-                }
-                signal.throwIfAborted();
-                if (library.get(track.id) !== track || removals.has(track.id)) continue;
-                notice = result.notice || notice;
-                const match = singleMatch(result.matches);
-                if (match) {
-                    update(match.releaseId ? 'Recherche de la pochette' : 'Enregistrement des métadonnées');
-                    const saved = await applyIdentification(track, match, signal, !!manualHints);
-                    if (saved) totals.applied += 1;
-                    if (saved === 'session') totals.session += 1;
-                    continue;
-                }
-                const previous = track.identification;
-                const existingMatches = result.retry ? previous?.matches : null;
-                const matches = result.matches.length ? result.matches : existingMatches || [];
-                track.identification = {
-                    key: result.retry || manualHints ? undefined : scanKey(hints),
-                    matches,
-                    ...(previous?.applied ? { applied: true } : {}),
-                };
-                const saved = await persist(track);
-                if (!saved && matches.length) totals.session += 1;
-                if (matches.length > 1) totals.review += 1;
-                else if (result.retry) totals.retry += 1;
-                else totals.missing += 1;
-                refreshIdentifiedTrack(track);
-                renderReview(track, matches.length > 1 ? 'Choisis la bonne version.'
-                    : result.notice || 'Aucune correspondance. Essaie un autre titre ou artiste.');
             }
-            const summary = [totals.applied && `${totals.applied} identifiée(s)`, totals.artwork && `${totals.artwork} ${totals.artwork === 1 ? 'pochette actualisée' : 'pochettes actualisées'}`, totals.review && `${totals.review} à vérifier`,
-                totals.missing && `${totals.missing} sans résultat`, totals.retry && `${totals.retry} à réessayer`,
-                totals.embedded && `${totals.embedded} avec des métadonnées intégrées`].filter(Boolean).join(' · ');
-            showStatus('scan-status', [summary, notice, totals.session ? 'Certains résultats restent disponibles pendant cette session.' : ''].filter(Boolean).join(' — '));
+            const summary = [
+                found && `${found} avec des éditions à consulter via le crayon`,
+                missing && `${missing} sans résultat`,
+                unavailable && `${unavailable} recherches indisponibles`,
+            ].filter(Boolean);
+            showStatus('scan-status', summary.join(' · '));
         } catch {
-            showStatus('scan-status', signal.aborted ? 'Identification arrêtée. Les résultats précédents sont conservés.' : 'Impossible de terminer cette identification.');
+            showStatus('scan-status', 'Recherche arrêtée. Les éditions déjà trouvées restent accessibles.');
         } finally {
             scan = null;
             updateScanButtons();
         }
     }
 
-    if (recognition) {
-        get('scan').addEventListener('click', () => {
-            const tracks = [...library.values()].filter(pendingIdentification);
-            if (tracks.length) void runIdentification(tracks);
-            else showStatus('scan-status', 'Toutes les pistes éligibles ont déjà été examinées.');
+    function showEditions(state) {
+        const editions = identification.rankAlbumEditions(state.editions.values(), state.query?.title,
+            state.query?.artist || state.album.artist);
+        const similarity = edition => state.visualScores.get(edition.id) || 0;
+        editions.sort((a, b) => (similarity(b) >= .78 ? similarity(b) : 0) - (similarity(a) >= .78 ? similarity(a) : 0));
+        const current = albumEditions.get(state.album.key);
+        const items = editions.map(edition => {
+            const item = create('li', 'la-edition-item');
+            const art = create('div', 'la-edition-art', 'Pochette');
+            const image = create('img');
+            image.alt = '';
+            image.loading = 'lazy';
+            image.referrerPolicy = 'no-referrer';
+            image.addEventListener('error', () => { image.hidden = true; art.firstChild.textContent = 'Aperçu indisponible'; });
+            image.src = `https://coverartarchive.org/release/${edition.id}/front-250`;
+            art.append(image);
+            const info = create('div', 'la-edition-info');
+            const facts = [formatReleaseDate(edition.date), edition.country, ...edition.formats,
+                edition.trackCount && `${edition.trackCount} pistes`, edition.type, edition.packaging, edition.status].filter(Boolean);
+            info.append(create('strong', '', edition.title));
+            if (similarity(edition) >= .78) info.append(create('small', 'la-cover-similar', 'Pochette similaire'));
+            for (const text of [edition.artist, edition.comment, facts.join(' · '), edition.labels.join(' · '), edition.barcode].filter(Boolean)) {
+                info.append(create('small', '', text));
+            }
+            const apply = button('la-pill', `Appliquer l’édition de ${edition.title}`);
+            apply.dataset.editionId = edition.id;
+            apply.textContent = current?.id === edition.id ? 'Édition appliquée' : 'Appliquer cette édition';
+            apply.disabled = current?.id === edition.id;
+            apply.addEventListener('click', () => void applyAlbumEdition(state, edition));
+            info.append(apply);
+            item.append(art, info);
+            return item;
         });
-        get('scan-stop').addEventListener('click', () => { scan?.abort(); updateScanButtons(); });
-        get('review-close').addEventListener('click', () => closeReview());
-        get('search').addEventListener('submit', event => {
-            event.preventDefault();
-            const hints = { title: get('search-title').value.trim(), artist: get('search-artist').value.trim() };
-            if (!hints.title && !hints.artist) showStatus('review-status', 'Saisis un titre ou un artiste.');
-            else if (reviewTrack) void runIdentification([reviewTrack], null, hints);
-        });
+        editionList.replaceChildren(...items);
+        editionMore.hidden = state.next === null;
     }
+
+    async function searchAlbumEditor(title, more = false) {
+        const state = editorState;
+        if (!state || (!more && !title)) return;
+        const offset = more ? state.next : 0;
+        if (offset === null) return;
+        editorJob?.abort();
+        identifyCover.disabled = chooseCover.disabled = false;
+        const job = new AbortController();
+        editorJob = job;
+        if (!more) {
+            state.query = identification.albumSearchTerms(title, state.album.artist);
+            state.editions.clear();
+            state.visualScores.clear();
+            state.next = null;
+            showEditions(state);
+        }
+        editionMore.disabled = true;
+        editionStatus.textContent = 'Recherche des éditions dans MusicBrainz…';
+        try {
+            const page = more ? await lookupAlbum(state.query, offset, job.signal)
+                : await lookupAlbumName(title, state.album.artist, job.signal);
+            if (editorJob !== job || editorState !== state) return;
+            for (const edition of page.editions) state.editions.set(edition.id, edition);
+            state.query = page.query;
+            state.next = page.next;
+            showEditions(state);
+            editionStatus.textContent = state.editions.size
+                ? `${state.editions.size} ${state.editions.size === 1 ? 'édition affichée' : 'éditions affichées'}`
+                : 'Aucune édition trouvée. Tu peux modifier le nom de l’album.';
+        } catch {
+            if (!job.signal.aborted) editionStatus.textContent = 'MusicBrainz est indisponible. Réessaie dans un instant.';
+        } finally {
+            if (editorJob === job) {
+                editorJob = null;
+                editionMore.disabled = false;
+            }
+        }
+    }
+
+    async function identifyByCover(image) {
+        const state = editorState;
+        if (!state || !image || editionSubmit.disabled) return;
+        if (!image.size || image.size > 20 * 1024 * 1024) {
+            editionStatus.textContent = 'Choisis une image lisible de moins de 20 Mo.';
+            return;
+        }
+        editorJob?.abort();
+        const job = new AbortController();
+        editorJob = job;
+        const { signal } = job;
+        identifyCover.disabled = chooseCover.disabled = editionMore.disabled = true;
+        editionStatus.textContent = 'Lecture de la pochette sur cet appareil…';
+        try {
+            const visual = await import(coverSearchUrl);
+            const reference = await visual.coverFingerprint(image);
+            signal.throwIfAborted();
+            const text = await visual.readCoverText(image, signal).catch(() => {
+                signal.throwIfAborted();
+                return '';
+            });
+            const guesses = visual.coverQueries(text, state.album.artist);
+            const found = new Map(state.editions);
+            const candidates = [];
+            let firstPage;
+            let catalogError = false;
+            editionStatus.textContent = 'Recherche des éditions à comparer…';
+            const addCandidates = (page, limit) => {
+                for (const edition of page.editions) found.set(edition.id, edition);
+                candidates.push(...identification.rankAlbumEditions(page.editions,
+                    page.query?.title, page.query?.artist || state.album.artist).slice(0, limit));
+            };
+            for (const guess of guesses) {
+                try {
+                    const page = await lookupAlbum(guess, 0, signal);
+                    if (!page.editions.length) continue;
+                    firstPage ||= page;
+                    addCandidates(page, 4);
+                } catch {
+                    signal.throwIfAborted();
+                    catalogError = true;
+                    break;
+                }
+            }
+            if (!found.size && state.album.folderTitle && !catalogError) {
+                try {
+                    const page = await lookupAlbumName(state.album.folderTitle, state.album.artist, signal);
+                    if (page.editions.length) {
+                        firstPage = page;
+                        addCandidates(page, 12);
+                    }
+                } catch {
+                    signal.throwIfAborted();
+                    catalogError = true;
+                }
+            }
+            signal.throwIfAborted();
+            const base = identification.rankAlbumEditions(state.editions.values(),
+                state.query?.title, state.query?.artist || state.album.artist);
+            const shortlist = [...new Map([...candidates, ...base, ...found.values()].map(item => [item.id, item])).values()].slice(0, 12);
+            if (!shortlist.length) {
+                editionStatus.textContent = catalogError ? 'MusicBrainz est indisponible. Réessaie dans un instant.'
+                    : text ? 'Aucune édition trouvée à partir du texte de la pochette.' : 'Aucun texte lisible ni édition à comparer.';
+                return;
+            }
+            const scores = new Map();
+            for (let index = 0; index < shortlist.length; index += 4) {
+                editionStatus.textContent = `Comparaison des pochettes (${Math.min(index + 4, shortlist.length)}/${shortlist.length})…`;
+                await Promise.all(shortlist.slice(index, index + 4).map(async edition => {
+                    const preview = await recognition.coverPreview(edition.id, signal);
+                    if (!preview) return;
+                    const fingerprint = await visual.coverFingerprint(preview).catch(() => null);
+                    if (fingerprint) scores.set(edition.id, visual.coverSimilarity(reference, fingerprint));
+                }));
+                signal.throwIfAborted();
+            }
+            state.editions = found;
+            state.visualScores = scores;
+            if (firstPage) {
+                state.query = firstPage.query;
+                state.next = firstPage.next;
+            }
+            showEditions(state);
+            const similar = [...scores.values()].filter(score => score >= .78).length;
+            editionStatus.textContent = similar ? `${similar} ${similar === 1 ? 'pochette similaire' : 'pochettes similaires'} en tête.`
+                : scores.size ? 'Les éditions trouvées sont affichées. Aucune pochette assez proche.'
+                    : 'Les éditions trouvées sont affichées. Aucun aperçu accessible pour la comparaison.';
+        } catch {
+            if (!signal.aborted) editionStatus.textContent = 'Impossible d’analyser cette image. Essaie avec une autre pochette.';
+        } finally {
+            if (editorJob === job) {
+                editorJob = null;
+                identifyCover.disabled = chooseCover.disabled = editionMore.disabled = false;
+            }
+        }
+    }
+
+    async function applyAlbumEdition(state, edition) {
+        if (editorJob || editorState !== state) return;
+        const job = new AbortController();
+        editorJob = job;
+        editionSubmit.disabled = editionMore.disabled = true;
+        for (const control of editionList.querySelectorAll('button')) control.disabled = true;
+        editionStatus.textContent = 'Récupération de la pochette…';
+        try {
+            const artwork = await recognition.cover(edition.id, job.signal);
+            job.signal.throwIfAborted();
+            const { key } = state.album;
+            const selected = { ...edition, key, cover: artwork?.image || null };
+            const oldUrl = editionCoverUrls.get(key);
+            if (oldUrl) URL.revokeObjectURL(oldUrl);
+            editionCoverUrls.delete(key);
+            albumEditions.set(key, selected);
+            let saved = false;
+            if (database) {
+                try {
+                    await store('readwrite', records => records.put(selected), 'album-editions');
+                    saved = true;
+                } catch {}
+            }
+            renderList();
+            renderCovers();
+            if (active && albumOf(active).key === key) renderTrack();
+            if (editorState !== state) return;
+            editionStatus.textContent = saved ? 'Édition enregistrée.' : 'Édition appliquée pour cette session.';
+            if (!artwork) editionStatus.textContent += ' Pochette de cette édition indisponible.';
+            showEditions(state);
+        } catch {
+            if (!job.signal.aborted) {
+                editionStatus.textContent = 'Impossible d’appliquer cette édition.';
+                showEditions(state);
+            }
+        } finally {
+            if (editorJob === job) {
+                editorJob = null;
+                editionSubmit.disabled = editionMore.disabled = false;
+            }
+        }
+    }
+
+    function openAlbumEditor(album, origin) {
+        editorState = { album, origin, query: null, editions: new Map(), visualScores: new Map(), next: null };
+        editionTitle.textContent = `Métadonnées · ${album.title}`;
+        editionInput.value = album.folderTitle;
+        editionList.replaceChildren();
+        editionMore.hidden = true;
+        editionSubmit.disabled = editionMore.disabled = false;
+        identifyCover.disabled = chooseCover.disabled = false;
+        editionStatus.textContent = album.edition ? `Édition actuelle · ${album.edition.title}` : 'Renseigne le nom de l’album.';
+        editionDialog.showModal();
+        if (album.folderTitle) void searchAlbumEditor(album.folderTitle);
+    }
+
+    editionClose.addEventListener('click', () => editionDialog.close());
+    editionDialog.addEventListener('close', () => {
+        editorJob?.abort();
+        editorJob = null;
+        const previous = editorState;
+        editorState = null;
+        if (previous && dialog.open) {
+            (previous.origin.isConnected ? previous.origin : albumEditButton(previous.album.key) || get('scan')).focus();
+        }
+    });
+    editionForm.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!editionSubmit.disabled) void searchAlbumEditor(editionInput.value.trim());
+    });
+    editionMore.addEventListener('click', () => void searchAlbumEditor('', true));
+    identifyCover.addEventListener('click', () => {
+        const album = editorState?.album;
+        const embedded = album?.tracks.find(track => track.cover && track.embeddedFields?.includes('cover'))?.cover;
+        const cover = embedded || album?.coverTrack.cover || album?.edition?.cover;
+        if (cover) void identifyByCover(cover);
+        else coverInput.click();
+    });
+    chooseCover.addEventListener('click', () => coverInput.click());
+    coverInput.addEventListener('change', () => {
+        const image = coverInput.files[0];
+        coverInput.value = '';
+        if (image) void identifyByCover(image);
+    });
+    get('scan').title = 'Rechercher les métadonnées des albums';
+    get('scan').setAttribute('aria-label', get('scan').title);
+    get('scan').addEventListener('click', () => void scanAlbums());
+    get('scan-stop').addEventListener('click', () => { scan?.abort(); updateScanButtons(); });
 
     function probeDuration(file) {
         return new Promise(resolve => {
@@ -1133,13 +1350,16 @@
             const legacy = library.get(baseId);
             const id = trackId(file, entry.sourceKey);
             const folder = folderMetadata(entry.folders);
+            const directoryAlbum = sourceAlbum(entry.folders, entry.folderKey);
             const existing = entry.sourceKey
                 ? library.get(id) || (legacy && (!legacy.sourceKey || legacy.sourceKey === entry.sourceKey) ? legacy : null)
                 : existingByFile.get(baseId);
             if (existing) {
-                const newFolder = entry.sourceKey && (!existing.sourceKey || (folder && !existing.folder));
+                const newFolder = entry.sourceKey && (!existing.sourceKey || (folder && !existing.folder)
+                    || (directoryAlbum && directoryAlbum.key !== existing.sourceAlbum?.key));
                 if (newFolder) {
                     existing.sourceKey = entry.sourceKey;
+                    if (directoryAlbum) existing.sourceAlbum = directoryAlbum;
                     if (folder) {
                         existing.folder = folder;
                         existing.artist ||= folder.artist;
@@ -1152,7 +1372,7 @@
                     if (!await persist(existing)) stored = false;
                     if (library.get(existing.id) === existing) refreshIdentifiedTrack(existing);
                 }
-                if ((newFolder && folder) || addedTags) updated += 1;
+                if ((newFolder && (folder || directoryAlbum)) || addedTags) updated += 1;
                 else duplicates += 1;
                 continue;
             }
@@ -1166,7 +1386,7 @@
                 skipped.push([label, 'format audio non reconnu']);
                 continue;
             }
-            const track = { ...info, id, file, sourceKey: entry.sourceKey, folder,
+            const track = { ...info, id, file, sourceKey: entry.sourceKey, folder, sourceAlbum: directoryAlbum,
                 order: importSequence++, duration: info.duration || null, favorite: false, plays: 0, lastPlayed: 0 };
             if (folder) {
                 track.artist ||= folder.artist;
@@ -1229,7 +1449,7 @@
                                     continue;
                                 }
                                 const file = new File([blob], entry.name, { type: entry.type, lastModified: entry.modified });
-                                yield { file, sourceKey: entry.sourceKey, folders: entry.folders || [] };
+                                yield { file, sourceKey: entry.sourceKey, folderKey: entry.folderKey, folders: entry.folders || [] };
                             } catch {
                                 yield { ...entry, folders: entry.folders || [], error: 'lecture du fichier impossible' };
                             }
@@ -1292,7 +1512,6 @@
         }
         library.delete(track.id);
         removals.delete(track.id);
-        if (reviewTrack === track) closeReview(false);
         if (active === track) setSource(null);
         const cover = coverUrls.get(track.id);
         if (cover) URL.revokeObjectURL(cover);
@@ -1302,6 +1521,67 @@
         renderTransport();
         if (!origin.isConnected) (get('list').querySelector('[data-audio-remove]') || get('add-files')).focus();
     }
+
+    const clearButton = get('clear-library');
+    const clearConfirm = get('clear-confirm');
+
+    function updateClearButton() {
+        if (clearButton) clearButton.disabled = !!clearState || (!library.size && !albumEditions.size);
+    }
+
+    async function clearLibrary() {
+        clearState = 'clearing';
+        try {
+            const saved = !!database;
+            if (saved) {
+                await new Promise((resolve, reject) => {
+                    const transaction = database.transaction(['tracks', 'album-editions'], 'readwrite');
+                    transaction.objectStore('tracks').clear();
+                    transaction.objectStore('album-editions').clear();
+                    transaction.oncomplete = resolve;
+                    transaction.onabort = () => reject(transaction.error);
+                });
+            }
+            scan?.abort();
+            editorJob?.abort();
+            albumLookupCache.clear();
+            library.clear();
+            albumEditions.clear();
+            for (const urls of [coverUrls, editionCoverUrls]) {
+                for (const url of urls.values()) URL.revokeObjectURL(url);
+                urls.clear();
+            }
+            selectedAlbum = null;
+            shuffleQueue = [];
+            history = [];
+            importSequence = 0;
+            importDetails.hidden = true;
+            importDetails.replaceChildren();
+            message('');
+            setSource(null);
+            renderList();
+            renderCovers();
+            showStatus('clear-status', saved ? 'Bibliothèque vidée.' : 'Bibliothèque vidée pour cette session.');
+        } catch {
+            showStatus('clear-status', 'Impossible de vider la bibliothèque. Réessaie dans un instant.');
+        } finally {
+            clearState = undefined;
+            updateClearButton();
+            if (view === 'settings' && dialog.open) (clearButton.disabled ? albumLayoutSelect : clearButton).focus();
+        }
+    }
+
+    clearButton?.addEventListener('click', () => {
+        clearConfirm.returnValue = '';
+        clearConfirm.showModal();
+    });
+    clearConfirm?.addEventListener('close', () => {
+        if (clearConfirm.returnValue !== 'clear' || clearState) return;
+        clearState = 'queued';
+        updateClearButton();
+        showStatus('clear-status', 'Suppression en cours…');
+        importQueue = importQueue.then(clearLibrary);
+    });
 
     function toggleFavorite(track, origin) {
         track.favorite = !track.favorite;
@@ -1328,12 +1608,15 @@
         (albumButton(previous) || dialog.querySelector('[data-audio-view="albums"]')).focus();
     });
     dialog.addEventListener('close', () => {
+        if (clearConfirm?.open) clearConfirm.close();
+        if (editionDialog.open) editionDialog.close();
         coverWave?.sync();
         showVolume(false, false);
         showTrackInfo(false);
         get('open').focus();
     });
     dialog.addEventListener('cancel', event => {
+        if (event.target !== dialog) return;
         if (!panel.hidden) {
             event.preventDefault();
             showVolume(false);
@@ -1353,11 +1636,20 @@
         const data = target?.dataset;
         if (!data) return;
         if (data.audioView) {
+            if (view === 'home' && data.audioView !== 'home' && dialog.open) {
+                layout.style.setProperty('--la-home-height', `${layout.getBoundingClientRect().height}px`);
+                layout.style.setProperty('--la-home-sidebar-height', `${leftPanel.getBoundingClientRect().height}px`);
+            }
             view = data.audioView;
             selectedAlbum = null;
             renderList();
             coverWave?.sync();
             if (view === 'home' && !media.paused) coverWave?.prepare();
+            return;
+        }
+        if (data.audioAlbumEdit !== undefined) {
+            const album = groupAlbums(library.values(), albumEditions).find(item => item.key === data.audioAlbumEdit);
+            if (album) openAlbumEditor(album, target);
             return;
         }
         if (data.audioAlbum !== undefined) {
@@ -1370,27 +1662,9 @@
             get('album-back').focus();
             return;
         }
-        const track = library.get(data.audioTrack ?? data.audioFavorite ?? data.audioRemove ?? data.audioIdentify);
+        const track = library.get(data.audioTrack ?? data.audioFavorite ?? data.audioRemove);
         if (!track) return;
-        if (data.audioIdentify && recognition) {
-            if (track.embeddedTagsVersion !== tagsVersion) {
-                openReview(track);
-                if (!scan) void runIdentification([track]);
-                return;
-            }
-            const match = singleMatch(track.identification?.matches);
-            if (match) {
-                if (!scan) {
-                    closeReview(false);
-                    void runIdentification([], { track, match });
-                }
-                return;
-            }
-            openReview(track);
-            const hints = identification.hintsFor(track);
-            if (!scan && !track.identification?.matches?.length && !hasCachedSearch(track, hints)
-                && (hints.title || hints.artist)) void runIdentification([track]);
-        } else if (data.audioFavorite) toggleFavorite(track, target);
+        if (data.audioFavorite) toggleFavorite(track, target);
         else if (data.audioRemove) {
             target.disabled = true;
             void removeTrack(track, target).finally(() => { target.disabled = false; });
