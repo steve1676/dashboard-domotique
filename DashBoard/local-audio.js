@@ -130,6 +130,46 @@
 
     const tagsVersion = 1;
     const defaultTrackInfo = file => ({ title: file.name.replace(/\.[^.]+$/, '') || file.name, artist: '', album: '', cover: null });
+    const referencedFileUrl = file => new URL(`./__audio_file/${encodeURIComponent(file.nativeToken)}`, location.href).href;
+    const trackFileUrl = file => file.nativeToken ? referencedFileUrl(file) : URL.createObjectURL(file);
+    const releaseFileUrl = url => { if (url?.startsWith('blob:')) URL.revokeObjectURL(url); };
+
+    function referencedFileReader(file) {
+        let cachedStart = 0;
+        let cached = new Uint8Array();
+        let downloaded = 0;
+        return {
+            ...file,
+            slice(start = 0, end = file.size) {
+                return { async arrayBuffer() {
+                    if (end < 0) end = Math.max(0, file.size + end);
+                    if (start < 0) start = Math.max(0, file.size + start);
+                    end = Math.min(file.size, end);
+                    if (end <= start) return new ArrayBuffer(0);
+                    if (start < cachedStart || end > cachedStart + cached.length) {
+                        const rangeEnd = Math.min(file.size, Math.max(end, start + 128 * 1024));
+                        const length = rangeEnd - start;
+                        if (length > 16 * 1024 * 1024 || downloaded + length > 24 * 1024 * 1024) {
+                            throw new Error('Lecture des tags trop volumineuse');
+                        }
+                        const response = await fetch(referencedFileUrl(file), {
+                            cache: 'no-store', headers: { Range: `bytes=${start}-${rangeEnd - 1}` },
+                        });
+                        if (response.status !== 206) {
+                            void response.body?.cancel().catch(() => {});
+                            throw new Error('Fichier original inaccessible');
+                        }
+                        const contents = new Uint8Array(await response.arrayBuffer());
+                        if (contents.length !== length) throw new Error('Lecture incomplète du fichier original');
+                        cached = contents;
+                        cachedStart = start;
+                        downloaded += length;
+                    }
+                    return cached.slice(start - cachedStart, end - cachedStart).buffer;
+                } };
+            },
+        };
+    }
     const tagsUrl = typeof document === 'undefined' || !document.currentScript?.src
         ? './vendor/music-metadata.js' : new URL('vendor/music-metadata.js?v=13.0.3', document.currentScript.src).href;
     const coverSearchUrl = typeof document === 'undefined' || !document.currentScript?.src
@@ -211,7 +251,8 @@
     }
 
     if (typeof document === 'undefined') {
-        if (typeof module !== 'undefined') module.exports = { acceptsAudio, trackId, folderMetadata, sourceAlbum, timeLabel, byMostPlayed, readTrackInfo, groupAlbums, formatReleaseDate };
+        if (typeof module !== 'undefined') module.exports = { acceptsAudio, trackId, folderMetadata, sourceAlbum,
+            timeLabel, byMostPlayed, readTrackInfo, referencedFileReader, groupAlbums, formatReleaseDate };
         return;
     }
 
@@ -761,8 +802,8 @@
     function setSource(track) {
         sourceRequest += 1;
         media.pause();
-        if (sourceUrl) URL.revokeObjectURL(sourceUrl);
-        sourceUrl = track ? URL.createObjectURL(track.file) : null;
+        releaseFileUrl(sourceUrl);
+        sourceUrl = track ? trackFileUrl(track.file) : null;
         active = track;
         counted = false;
         if (sourceUrl) media.src = sourceUrl;
@@ -792,7 +833,9 @@
     function playbackFailed() {
         if (!active || failedSource === sourceRequest) return;
         failedSource = sourceRequest;
-        message(`Impossible de lire « ${active.title} ». Vérifie que ton navigateur prend en charge ce fichier.`);
+        message(active.file.nativeToken
+            ? `Impossible de lire « ${active.title} ». Vérifie que le fichier est toujours accessible ou sélectionne de nouveau son dossier.`
+            : `Impossible de lire « ${active.title} ». Vérifie que ton navigateur prend en charge ce fichier.`);
         renderTransport();
     }
 
@@ -1299,14 +1342,14 @@
     function probeDuration(file) {
         return new Promise(resolve => {
             const audio = document.createElement('audio');
-            const url = URL.createObjectURL(file);
+            const url = trackFileUrl(file);
             const timeout = setTimeout(() => finish(null), 3500);
             function finish(duration) {
                 clearTimeout(timeout);
                 audio.onloadedmetadata = audio.onerror = null;
                 audio.removeAttribute('src');
                 audio.load();
-                URL.revokeObjectURL(url);
+                releaseFileUrl(url);
                 resolve(duration);
             }
             audio.preload = 'metadata';
@@ -1347,6 +1390,7 @@
                 continue;
             }
             const baseId = trackId(file);
+            const reader = file.nativeToken ? referencedFileReader(file) : file;
             const legacy = library.get(baseId);
             const id = trackId(file, entry.sourceKey);
             const folder = folderMetadata(entry.folders);
@@ -1367,21 +1411,23 @@
                     }
                 }
                 const needsTags = existing.embeddedTagsVersion !== tagsVersion;
-                const addedTags = needsTags && applyEmbeddedTags(existing, await readTrackInfo(file));
-                if (newFolder || needsTags) {
+                const referenced = file.nativeToken && existing.file.nativeToken !== file.nativeToken;
+                if (referenced) existing.file = file;
+                const addedTags = needsTags && applyEmbeddedTags(existing, await readTrackInfo(reader));
+                if (newFolder || needsTags || referenced) {
                     if (!await persist(existing)) stored = false;
                     if (library.get(existing.id) === existing) refreshIdentifiedTrack(existing);
                 }
-                if ((newFolder && (folder || directoryAlbum)) || addedTags) updated += 1;
+                if ((newFolder && (folder || directoryAlbum)) || addedTags || referenced) updated += 1;
                 else duplicates += 1;
                 continue;
             }
-            const readable = await file.slice(0, 1).arrayBuffer().then(buffer => buffer.byteLength === 1, () => false);
+            const readable = await reader.slice(0, 1).arrayBuffer().then(buffer => buffer.byteLength === 1, () => false);
             if (!readable) {
                 skipped.push([label, 'lecture du fichier impossible']);
                 continue;
             }
-            const { hasAudio, ...info } = await readTrackInfo(file);
+            const { hasAudio, ...info } = await readTrackInfo(reader);
             if (!acceptsAudio(file) && !hasAudio && !info.embeddedFields.length) {
                 skipped.push([label, 'format audio non reconnu']);
                 continue;
@@ -1440,6 +1486,17 @@
                 } else if (result.files?.length) {
                     async function* selectedFiles() {
                         for (const [index, entry] of result.files.entries()) {
+                            if (entry.token) {
+                                const file = { name: entry.name, type: entry.type, size: entry.size,
+                                    lastModified: entry.modified, nativeToken: entry.token };
+                                yield { file, sourceKey: entry.sourceKey, folderKey: entry.folderKey, folders: entry.folders || [] };
+                                continue;
+                            }
+                            if (result.referencesOnly) {
+                                yield { ...entry, folders: entry.folders || [],
+                                    error: entry.size === 0 ? 'fichier vide' : 'référence au fichier indisponible' };
+                                continue;
+                            }
                             try {
                                 const response = await fetch(`./__audio_folder/${result.batch}/${index}`, { cache: 'no-store' });
                                 if (!response.ok) throw new Error('Lecture impossible');
@@ -1461,6 +1518,7 @@
                 message('Impossible de lire la sélection Android.');
             } finally {
                 folderButton.disabled = false;
+                get('add-files').disabled = false;
                 if (result?.batch) androidFolderPicker.postMessage(result.batch);
             }
         };
@@ -1471,13 +1529,13 @@
         const add = get(`add-${source}`);
         add.title = add.dataset.tip;
         add.addEventListener('click', () => {
-            if (source === 'folder' && androidFolderPicker) {
+            if (androidFolderPicker && (source === 'folder' || window.dashboardAudioReferences)) {
                 try {
-                    add.disabled = true;
-                    androidFolderPicker.postMessage('open');
+                    get('add-folder').disabled = get('add-files').disabled = true;
+                    androidFolderPicker.postMessage(source === 'folder' ? 'open' : 'open-files');
                     return;
                 } catch {
-                    add.disabled = false;
+                    get('add-folder').disabled = get('add-files').disabled = false;
                 }
             }
             if (source === 'folder' && !('webkitdirectory' in input)) {
