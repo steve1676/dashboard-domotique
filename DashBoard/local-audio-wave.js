@@ -6,7 +6,11 @@
         if (!AudioContext || !globalThis.CSS?.supports('clip-path', 'shape(from 0px 0px, line to 1px 1px, close)')) return null;
 
         const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+        const touchScreen = matchMedia('(pointer: coarse)').matches;
+        const interval = touchScreen ? 1000 / 30 : 0;
+        const step = touchScreen ? .5 : .125;
         const waves = [0, 0, 0];
+        const appliedWaves = new WeakMap();
         let context;
         let analyser;
         let spectrum;
@@ -15,6 +19,7 @@
         let lastMusicBin;
         let frame = null;
         let lastFrameTime;
+        let nextSampleTime = 0;
         let baseline;
         let painted = false;
 
@@ -27,9 +32,13 @@
             if (frame !== null) cancelAnimationFrame(frame);
             frame = null;
             lastFrameTime = undefined;
+            nextSampleTime = 0;
             baseline = undefined;
             waves.fill(0);
-            if (painted) for (const card of covers.children) card.style.removeProperty('--la-wave');
+            if (painted) for (const card of covers.children) {
+                card.style.removeProperty('--la-wave');
+                appliedWaves.delete(card);
+            }
             painted = false;
         }
 
@@ -45,7 +54,8 @@
             analyser.getFloatFrequencyData(spectrum);
             let power = 0;
             for (let bin = firstBassBin; bin <= lastMusicBin; bin += 1) {
-                power += 10 ** (spectrum[bin] / 10) * (bin <= lastBassBin ? 1 : .45);
+                const level = spectrum[bin];
+                if (level > -110) power += 10 ** (level / 10) * (bin <= lastBassBin ? 1 : .45);
             }
             const level = 10 * Math.log10(power);
             if (level <= -90) {
@@ -62,6 +72,11 @@
         function animate(now) {
             frame = null;
             if (!visible()) { reset(); return; }
+            if (now + 1 < nextSampleTime) {
+                frame = requestAnimationFrame(animate);
+                return;
+            }
+            nextSampleTime = Math.max(nextSampleTime, now - 1) + interval;
             const elapsed = lastFrameTime === undefined ? 1000 / 60 : Math.min(60, now - lastFrameTime);
             lastFrameTime = now;
             const inPlayback = playing();
@@ -71,10 +86,14 @@
             waves[1] = smooth(waves[1], waves[0], elapsed, 48);
             waves[2] = smooth(waves[2], waves[1], elapsed, 52);
             if (!inPlayback && waves.every(value => value < .07)) { reset(); return; }
-            for (const [index, card] of Array.from(covers.children).entries()) {
-                card.style.setProperty('--la-wave', `${waves[index].toFixed(2)}px`);
+            for (let index = 0; index < Math.min(covers.children.length, waves.length); index += 1) {
+                const card = covers.children[index];
+                const value = Math.round(waves[index] / step) * step;
+                if ((appliedWaves.get(card) ?? 0) === value) continue;
+                card.style.setProperty('--la-wave', `${value}px`);
+                appliedWaves.set(card, value);
+                painted = true;
             }
-            painted = true;
             frame = requestAnimationFrame(animate);
         }
 
@@ -88,11 +107,11 @@
                 // Attach only after the context is running so autoplay restrictions cannot mute the native player.
                 context.createMediaElementSource(media).connect(node);
                 analyser = node;
-                spectrum = new Float32Array(analyser.frequencyBinCount);
                 const binsPerHz = analyser.fftSize / context.sampleRate;
                 firstBassBin = Math.ceil(45 * binsPerHz);
                 lastBassBin = Math.max(firstBassBin, Math.floor(160 * binsPerHz));
-                lastMusicBin = Math.min(spectrum.length - 1, Math.max(lastBassBin, Math.floor(3200 * binsPerHz)));
+                lastMusicBin = Math.min(analyser.frequencyBinCount - 1, Math.max(lastBassBin, Math.floor(3200 * binsPerHz)));
+                spectrum = new Float32Array(lastMusicBin + 1);
             }
             sync();
         }
