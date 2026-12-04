@@ -124,6 +124,47 @@
 #local-audio-dialog .la-cover-play svg { width: 12px; height: 12px; }
 .la-list-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
 .la-list-title-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+#local-audio-dialog .la-home-next { margin-inline-start: 4px; }
+#local-audio-dialog[data-view="home"] .la-library { min-height: 345px; }
+#local-audio-dialog[data-view="home"][data-content-view="albums"] .la-left {
+    grid-template-rows: auto minmax(345px, 1fr); align-content: stretch;
+}
+#local-audio-dialog[data-view="home"][data-content-view="albums"] .la-library {
+    display: flex; flex-direction: column;
+}
+#local-audio-dialog[data-view="home"] .la-albums { flex: 1 1 0; min-height: 0; max-height: none; align-content: start; }
+#local-audio-dialog[data-view="home"] .la-albums[data-layout="grid"] {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 185px), 1fr));
+}
+#local-audio-dialog[data-view="home"] .la-albums[data-layout="shelves"] {
+    --la-shelf-row: 218px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 165px), 1fr));
+}
+#local-audio-dialog[data-view="home"] .la-albums[data-layout="shelves"] .la-album-art { width: min(100%, 182px); }
+#local-audio-dialog[data-view="home"] .la-albums[data-layout="spines"] {
+    grid-template-rows: minmax(0, 1fr); align-content: stretch;
+}
+#local-audio-dialog:is([data-view="home"], [data-view="albums"]) .la-spine-shelf {
+    container-type: size;
+    --la-spine-gap: 12px;
+    --la-shelf-clearance: 6px;
+    --la-shelf-case-width: min(calc((100cqh - 20px) * 1.04), calc(100cqi - 16px));
+    --la-shelf-case-height: calc(var(--la-shelf-case-width) / 1.04);
+}
+#local-audio-dialog:is([data-view="home"], [data-view="albums"]) .la-spine-slot {
+    --la-case-width: var(--la-shelf-case-width);
+    --la-spine-slot: var(--la-spine-width);
+    --la-spine-width: max(18px, calc(var(--la-case-width) * .183));
+}
+#local-audio-dialog:is([data-view="home"], [data-view="albums"]) .la-spine-shelf::after {
+    top: calc(var(--la-shelf-top) + var(--la-spine-row-top) + var(--la-shelf-case-height) + var(--la-shelf-clearance));
+    bottom: auto;
+}
+#local-audio-dialog:is([data-view="home"], [data-view="albums"]) .la-spine-row {
+    z-index: 1;
+    padding-bottom: calc(var(--la-shelf-clearance) + var(--la-shelf-board-height) + 2px);
+    scrollbar-color: #698592 transparent;
+}
 #local-audio-dialog .la-list-title-row h3 { overflow-wrap: anywhere; }
 #local-audio-dialog .la-list-header h3 { margin: 0; }
 .la-import { display: flex; }
@@ -171,22 +212,32 @@
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .la-albums[data-layout="spines"] { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; padding: 3px; }
+#local-audio-dialog[data-view="albums"] .la-albums[data-layout="spines"] {
+    flex: 1 1 0; min-height: 0; max-height: none; padding-block-end: 0;
+    grid-template-rows: minmax(0, calc((100% - 8px) / 2)); align-content: start;
+}
+#local-audio-dialog[data-view="albums"] .la-library:has(.la-albums[data-layout="spines"]:not([hidden])) h3 {
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
 .la-spine-shelf {
     --la-spine-slot: 44px;
     --la-spine-gap: 6px;
+    --la-shelf-top: 8px;
+    --la-spine-row-top: 4px;
+    --la-shelf-board-height: 10px;
     position: relative; min-width: 0;
-    container-type: inline-size; padding: 8px 7px 16px;
+    container-type: inline-size; padding: var(--la-shelf-top) 7px 16px;
     border: 1px solid #d5f3ff2b; border-radius: 12px;
     background: radial-gradient(ellipse at 50% 18%, #43434c, #201b23 65%, #131e27);
     box-shadow: inset 0 0 22px #08080c91;
 }
 .la-spine-shelf::after {
-    content: ''; position: absolute; inset: auto 5px 5px; height: 10px; border-radius: 2px; pointer-events: none;
+    content: ''; position: absolute; inset: auto 5px 5px; height: var(--la-shelf-board-height); border-radius: 2px; pointer-events: none;
     background: linear-gradient(180deg, #c58f68, #80553c 22%, #593929 44%, #26191b);
     box-shadow: 0 4px 8px #0009;
 }
 .la-spine-row {
-    position: relative; display: flex; gap: var(--la-spine-gap); padding: 4px 4px 3px;
+    position: relative; display: flex; gap: var(--la-spine-gap); padding: var(--la-spine-row-top) 4px 3px;
     overflow: auto hidden; overscroll-behavior-inline: contain;
     scrollbar-width: thin; scrollbar-color: #698592 #18232c;
 }
@@ -229,10 +280,35 @@
     width: var(--la-case-width); border: 4px solid #869aa5; border-left: 7px solid #222b34; border-radius: 0 5px 2px 0;
     transform: translateZ(calc(var(--la-spine-width) / 2));
     background-image: linear-gradient(135deg, #fff3, #fff0 24%), var(--la-cover);
-    background-position: center; background-size: 100% 100%, contain; background-repeat: no-repeat;
+    background-position: center; background-size: 100% 100%, contain; background-repeat: no-repeat; overflow: hidden;
+}
+.la-spine-slot[data-facing="true"] .la-spine-front::after {
+    content: ''; position: absolute; inset: -5px;
+    background: linear-gradient(#101c2a70, #101c2ac9), var(--la-cover) center / cover no-repeat;
+    filter: blur(6px);
+}
+.la-spine-tracks {
+    position: absolute; z-index: 1; inset: 39px 9px 9px; margin: 0; padding: 0 3px 0 0;
+    list-style: none; overflow: hidden auto; overscroll-behavior: contain; touch-action: pan-y;
+    scrollbar-width: thin; scrollbar-color: #b6d2dd #1231424d;
+}
+.la-spine-tracks li + li { border-top: 1px solid #d5f3ff26; }
+#local-audio-dialog .la-spine-track {
+    display: block; width: 100%; padding: 5px 3px; border-radius: 4px;
+    text-align: left; font-size: 12px; font-weight: 600; line-height: 1.25;
+    text-shadow: 0 1px 3px #000; overflow-wrap: anywhere;
+}
+#local-audio-dialog .la-spine-track:is(:hover, [aria-current="true"]) { background: #d3ecf23d; }
+.la-spine-disc { padding: 4px 3px; color: #d9eaf2; font-size: 10px; font-weight: 650; }
+@keyframes la-spine-reveal {
+    from { opacity: 0; visibility: hidden; }
+    to { opacity: 1; visibility: visible; }
 }
 @media (prefers-reduced-motion: no-preference) {
     .la-spine-pivot { transition: transform 560ms cubic-bezier(.4, 0, .2, 1); }
+    .la-spine-tracks, .la-spine-slot[data-facing="true"] .la-spine-front::after {
+        animation: la-spine-reveal 140ms 390ms both;
+    }
 }
 .la-album-slot { position: relative; min-width: 0; }
 #local-audio-dialog .la-album-edit {
@@ -370,7 +446,6 @@
     #local-audio-dialog:is([data-view="library"], [data-view="albums"]) .la-library { display: flex; flex-direction: column; min-height: 0; }
     #local-audio-dialog:is([data-view="library"], [data-view="albums"]) .la-list { flex: 1 1 0; min-height: 65px; max-height: none; }
     #local-audio-dialog[data-view="albums"] .la-albums { flex: 1 1 0; min-height: 0; max-height: none; align-content: start; }
-    #local-audio-dialog[data-view="albums"] .la-albums[data-layout="spines"] { flex: 0 1 auto; }
 }
 
 @media (max-width: 680px) {
@@ -384,6 +459,18 @@
         height: max(540px, var(--la-home-height, 540px));
         grid-template-rows: minmax(0, min(var(--la-home-sidebar-height, 125px), calc(100% - 415px))) minmax(395px, 1fr);
     }
+    #local-audio-dialog[data-view="albums"] .la-layout:has(.la-albums[data-layout="spines"]:not([hidden])) {
+        height: auto; grid-template-rows: 236px minmax(395px, auto);
+    }
+    #local-audio-dialog[data-view="albums"] .la-left:has(.la-albums[data-layout="spines"]:not([hidden])) {
+        grid-template-rows: minmax(0, 1fr);
+    }
+    #local-audio-dialog[data-view="albums"] .la-library:has(.la-albums[data-layout="spines"]:not([hidden])) {
+        display: flex; flex-direction: column; min-height: 0;
+    }
+    #local-audio-dialog[data-view="albums"] .la-albums[data-layout="spines"] {
+        grid-template-rows: minmax(0, 1fr);
+    }
     .la-photo { background-size: auto, cover, auto; }
 }
 
@@ -391,6 +478,7 @@
     #local-audio-dialog .la-icon { min-width: 44px; min-height: 44px; }
     #local-audio-dialog .la-nav button { min-height: 44px; }
     #local-audio-dialog .la-pill, #local-audio-dialog .la-match { min-height: 44px; }
+    #local-audio-dialog .la-spine-track { min-height: 33px; }
 }
 
 @media (max-width: 360px) {

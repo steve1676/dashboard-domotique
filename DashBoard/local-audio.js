@@ -282,7 +282,8 @@
     const removals = new Set();
     const identification = globalThis.LocalAudioIdentification;
     const recognition = identification?.createService();
-    const views = { home: 'Liste de lecture', library: 'Bibliothèque', albums: 'Albums', favorites: 'Favoris', settings: 'Paramètres' };
+    const views = { home: 'Accueil', library: 'Pistes', albums: 'Albums', favorites: 'Favoris', settings: 'Paramètres' };
+    const homeViews = ['library', 'albums', 'favorites'];
     const fallbackArt = ['sky', 'rose', 'gold', 'night'];
     const fallbackTones = { sky: '#497d9b', rose: '#a95882', gold: '#a47a46', night: '#57508a' };
     const formatIcons = {
@@ -307,6 +308,8 @@
     };
     let database;
     let view = 'home';
+    let homeIndex = 0;
+    const contentView = () => view === 'home' ? homeViews[homeIndex] : view;
     let selectedAlbum = null;
     let active = null;
     let sourceUrl;
@@ -363,6 +366,19 @@
         if (symbol) icon(element, symbol);
         return element;
     }
+
+    const tracksTab = dialog.querySelector('[data-audio-view="library"]');
+    tracksTab.textContent = views.library;
+    const homeNext = button('la-icon la-home-next', 'Afficher Albums dans l’Accueil', 'arrow');
+    homeNext.setAttribute('aria-controls', 'local-audio-library-panel');
+    homeNext.hidden = true;
+    get('list-title').after(homeNext);
+    homeNext.addEventListener('click', () => {
+        homeIndex = (homeIndex + 1) % homeViews.length;
+        selectedAlbum = null;
+        get('list').scrollTop = 0;
+        renderList();
+    });
 
     function message(text) {
         const status = get('status');
@@ -486,9 +502,34 @@
     }
 
     function updateCurrentRow() {
-        for (const row of get('list').querySelectorAll('[data-audio-track]')) {
+        for (const row of dialog.querySelectorAll('.la-row-main, .la-spine-track')) {
             row.setAttribute('aria-current', String(row.dataset.audioTrack === active?.id));
         }
+    }
+
+    function showSpineTracks(slot, album) {
+        slot.querySelector('.la-spine-tracks')?.remove();
+        if (!album) return;
+        const titles = create('ul', 'la-spine-tracks');
+        titles.setAttribute('aria-label', `Pistes de ${album.title}`);
+        let lastDisc = null;
+        for (const track of album.tracks) {
+            if (album.discs.size) {
+                const disc = albumOf(track).disc || 0;
+                if (disc !== lastDisc) {
+                    titles.append(create('li', 'la-spine-disc', disc ? `CD ${disc}` : 'Pistes de l’album'));
+                    lastDisc = disc;
+                }
+            }
+            const item = create('li');
+            const select = button('la-spine-track', `Écouter ${track.title}`);
+            select.dataset.audioTrack = track.id;
+            select.textContent = track.title;
+            select.title = track.title;
+            item.append(select);
+            titles.append(item);
+        }
+        slot.append(titles);
     }
 
     function fillTrackCopy(select, track) {
@@ -527,11 +568,12 @@
         slot.dataset.facing = String(album.key === selectedAlbum);
         slot.append(card);
         addAlbumPencil(slot, album);
+        if (album.key === selectedAlbum) showSpineTracks(slot, album);
         return slot;
     }
 
     function addAlbumPencil(slot, album) {
-        if (!recognition?.albumEditions) return;
+        if (view === 'home' || !recognition?.albumEditions) return;
         const edit = button('la-icon la-album-edit', `Modifier les métadonnées · ${album.title}`, 'pencil');
         edit.title = 'Modifier les métadonnées de l’album';
         edit.dataset.audioAlbumEdit = album.key;
@@ -541,13 +583,16 @@
     function renderAlbums(albums) {
         const scroll = albumGrid.scrollTop;
         const shelfScroll = albumGrid.querySelector('.la-spine-row')?.scrollLeft || 0;
+        const openedTracks = albumGrid.querySelector('.la-spine-tracks');
+        const openedKey = openedTracks?.parentElement.querySelector('[data-audio-album]')?.dataset.audioAlbum;
+        const trackScroll = openedTracks?.scrollTop || 0;
         const focusData = albumGrid.contains(document.activeElement) ? document.activeElement.dataset : {};
         shelfSlides.forEach(animation => animation.cancel());
         shelfSlides.clear();
         const shelf = spineShelf() && albums.length ? create('li', 'la-spine-shelf') : null;
         const row = shelf ? create('div', 'la-spine-row') : null;
         if (row) shelf.append(row);
-        const items = [];
+        const items = shelf ? [shelf] : [];
         for (const album of albums) {
             const tracks = `${album.tracks.length} ${album.tracks.length === 1 ? 'piste' : 'pistes'}`;
             const count = album.discs.size > 1 ? `${album.discs.size} CD · ${tracks}` : tracks;
@@ -568,9 +613,17 @@
             addAlbumPencil(item, album);
             items.push(item);
         }
-        albumGrid.replaceChildren(...(shelf ? [shelf] : items));
+        albumGrid.replaceChildren(...items);
         albumGrid.scrollTop = scroll;
         if (row) row.scrollLeft = shelfScroll;
+        const newTracks = albumGrid.querySelector('.la-spine-tracks');
+        if (newTracks && openedKey === selectedAlbum) {
+            newTracks.scrollTop = trackScroll;
+            if (focusData.audioTrack !== undefined) {
+                [...newTracks.querySelectorAll('[data-audio-track]')]
+                    .find(track => track.dataset.audioTrack === focusData.audioTrack)?.focus({ preventScroll: true });
+            }
+        }
         if (focusData.audioAlbum !== undefined) albumButton(focusData.audioAlbum)?.focus({ preventScroll: true });
         if (focusData.audioAlbumEdit !== undefined) albumEditButton(focusData.audioAlbumEdit)?.focus({ preventScroll: true });
     }
@@ -599,29 +652,33 @@
             const box = card.getBoundingClientRect();
             return box.left + box.width / 2;
         };
-        const before = moving ? cards.map(center) : [];
+        const before = cards.map(center);
         shelfSlides.forEach(animation => animation.cancel());
         shelfSlides.clear();
         selectedAlbum = key;
         previous?.setAttribute('aria-pressed', 'false');
         next?.setAttribute('aria-pressed', 'true');
-        if (previousSlot) previousSlot.dataset.facing = 'false';
-        if (nextSlot) nextSlot.dataset.facing = 'true';
+        if (previousSlot) {
+            previousSlot.dataset.facing = 'false';
+            showSpineTracks(previousSlot);
+        }
+        if (nextSlot) {
+            nextSlot.dataset.facing = 'true';
+            const album = groupAlbums(library.values(), albumEditions).find(item => item.key === key);
+            showSpineTracks(nextSlot, album);
+        }
         if (next && viewport) {
             const bounds = next.getBoundingClientRect();
             if (bounds.right > viewport.right - 4) row.scrollLeft += bounds.right - viewport.right + 4;
             else if (bounds.left < viewport.left + 4) row.scrollLeft -= viewport.left - bounds.left + 4;
         }
-        if (moving) {
-            const after = cards.map(center);
-            cards.forEach((card, index) => {
-                const travel = before[index] - after[index];
-                if (Math.abs(travel) < 1) return;
-                const animation = card.animate([{ transform: `translateX(${travel}px)` }, { transform: 'translateX(0)' }],
-                    { duration: 560, easing: 'cubic-bezier(.4,0,.2,1)' });
-                shelfSlides.set(card, animation);
-                animation.onfinish = () => shelfSlides.delete(card);
-            });
+        const slides = cards.map((card, index) => [card, before[index] - center(card)]);
+        for (const [card, travel] of slides) {
+            if (Math.abs(travel) < 1) continue;
+            const animation = card.animate([{ transform: `translateX(${travel}px)` }, { transform: 'translateX(0)' }],
+                { duration: 560, easing: 'cubic-bezier(.4,0,.2,1)' });
+            shelfSlides.set(card, animation);
+            animation.onfinish = () => shelfSlides.delete(card);
         }
         renderList(false);
     }
@@ -631,29 +688,34 @@
         const list = get('list');
         const scroll = list.scrollTop;
         dialog.dataset.view = view;
-        const showSettings = view === 'settings';
+        const content = contentView();
+        dialog.dataset.contentView = content;
+        const showSettings = content === 'settings';
         get('settings').hidden = !showSettings;
         get('library-panel').hidden = showSettings;
-        const albums = view === 'albums' ? groupAlbums(library.values(), albumEditions) : [];
+        const albums = content === 'albums' ? groupAlbums(library.values(), albumEditions) : [];
         const album = albums.find(item => item.key === selectedAlbum);
         if (!album) selectedAlbum = null;
-        const showAlbums = view === 'albums' && (!album || spineShelf());
-        const visible = album?.tracks || (showAlbums || showSettings ? [] : [...library.values()].filter(track => view !== 'favorites' || track.favorite));
+        const showAlbums = content === 'albums' && (!album || spineShelf());
+        const visible = showAlbums || showSettings ? [] : album?.tracks
+            || [...library.values()].filter(track => content !== 'favorites' || track.favorite);
         get('top').hidden = view !== 'home';
         const showIdentification = view === 'albums' && !!recognition?.albumEditions;
         get('scan').hidden = get('identification').hidden = !showIdentification;
-        get('list-title').textContent = album?.title || views[view];
+        get('list-title').textContent = album?.title || views[content];
+        homeNext.hidden = view !== 'home';
+        homeNext.setAttribute('aria-label', `Afficher ${views[homeViews[(homeIndex + 1) % homeViews.length]]} dans l’Accueil`);
         get('album-back').hidden = !album;
         albumGrid.hidden = !showAlbums || !albums.length;
-        if (showAlbums && rebuildAlbums) renderAlbums(albums);
-        list.hidden = showAlbums && !album;
+        list.hidden = showAlbums;
         for (const tab of dialog.querySelectorAll('[data-audio-view]')) {
             tab.setAttribute('aria-pressed', String(tab.dataset.audioView === view));
         }
-        get('empty').textContent = view === 'favorites'
+        get('empty').textContent = content === 'favorites'
             ? 'Utilise le cœur d’un titre pour l’ajouter à tes favoris.'
             : 'Ajoute des pistes ou un dossier pour commencer.';
         get('empty').hidden = showAlbums ? albums.length > 0 : visible.length > 0;
+        if (showAlbums && rebuildAlbums) renderAlbums(albums);
         let lastDisc = null;
         const rows = visible.flatMap(track => {
             const row = create('li', 'la-row');
@@ -752,7 +814,7 @@
         track.releaseDate = date;
         track.year = date.slice(0, 4);
         void persist(track);
-        if (view === 'albums') renderList();
+        if (contentView() === 'albums') renderList();
         if (track === active && !get('track-info').hidden) renderTrackInfo();
     }
 
@@ -920,7 +982,7 @@
     }
 
     function refreshIdentifiedTrack(track) {
-        if (view === 'albums') renderList();
+        if (contentView() === 'albums') renderList();
         for (const row of get('list').children) {
             const select = row.querySelector('[data-audio-track]');
             if (select?.dataset.audioTrack !== track.id) continue;
@@ -1644,9 +1706,10 @@
     function toggleFavorite(track, origin) {
         track.favorite = !track.favorite;
         void persist(track).then(saved => { if (!saved && database) message('Impossible d’enregistrer ce favori.'); });
-        if (view === 'favorites') {
+        if (contentView() === 'favorites') {
             renderList();
-            (get('list').querySelector('[data-audio-favorite]') || dialog.querySelector('[data-audio-view="favorites"]')).focus();
+            (get('list').querySelector('[data-audio-favorite]') ||
+                (view === 'home' ? homeNext : dialog.querySelector('[data-audio-view="favorites"]'))).focus();
         } else origin.setAttribute('aria-pressed', String(track.favorite));
     }
 
@@ -1663,7 +1726,7 @@
             selectedAlbum = null;
             renderList();
         }
-        (albumButton(previous) || dialog.querySelector('[data-audio-view="albums"]')).focus();
+        (albumButton(previous) || (view === 'home' ? homeNext : dialog.querySelector('[data-audio-view="albums"]'))).focus();
     });
     dialog.addEventListener('close', () => {
         if (clearConfirm?.open) clearConfirm.close();
